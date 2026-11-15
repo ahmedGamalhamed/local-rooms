@@ -10,7 +10,7 @@ const os = require('node:os');
 const { pipeline } = require('node:stream');
 const zlib = require('node:zlib');
 const crypto = require('node:crypto');
-const { exec } = require('node:child_process');
+const { exec, execFile } = require('node:child_process');
 
 let sea = null;
 try { const s = require('node:sea'); if (s.isSea()) sea = s; } catch { /* not packaged */ }
@@ -279,6 +279,68 @@ async function handleSetPasscode(req, res) {
   for (const r of clients.keys()) sse(r, { type: 'security', passcode: !!config.passHash });
   broadcastRooms();
   json(res, 200, { passcode: !!config.passHash });
+}
+
+// ---------- start with Windows ----------
+// A shortcut in the user's Startup folder runs LocalShare minimized at sign-in, on the
+// port it uses now (so it doesn't stop to ask) and without opening the browser.
+// config.startup remembers which copy and port the shortcut was made for, so a moved
+// exe, or another copy with its own data folder, reads as off.
+const STARTUP_LNK = process.platform === 'win32' && process.env.APPDATA
+  ? path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'LocalShare.lnk')
+  : null;
+const SCRIPT = sea ? '' : path.resolve(process.argv[1]);
+function startupState() {
+  const s = config.startup;
+  const on = !!STARTUP_LNK && !!s && s.target === process.execPath && s.script === SCRIPT && fs.existsSync(STARTUP_LNK);
+  return { on, port: on ? s.port : PORT };
+}
+
+function setStartup(on) {
+  if (!on) {
+    fs.rmSync(STARTUP_LNK, { force: true });
+    delete config.startup; saveConfig();
+    return Promise.resolve();
+  }
+  fs.mkdirSync(path.dirname(STARTUP_LNK), { recursive: true });
+  const q = (s) => "'" + String(s).replace(/'/g, "''") + "'";
+  const args = (SCRIPT ? [`"${SCRIPT}"`] : []).concat('--port', String(PORT), '--no-open').join(' ');
+  const script = [
+    `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(STARTUP_LNK)})`,
+    `$s.TargetPath = ${q(process.execPath)}`,
+    `$s.Arguments = ${q(args)}`,
+    `$s.WorkingDirectory = ${q(BASE_DIR)}`,
+    '$s.WindowStyle = 7', // minimized
+    '$s.Description = ' + q('LocalShare'),
+    '$s.Save()',
+  ].join('; ');
+  const encoded = Buffer.from(script, 'utf16le').toString('base64');
+  return new Promise((resolve, reject) => {
+    execFile('powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+      { windowsHide: true },
+      (err, stdout, stderr) => {
+        if (err || !fs.existsSync(STARTUP_LNK)) return reject(new Error(stderr || (err && err.message) || 'Shortcut not created'));
+        config.startup = { target: process.execPath, script: SCRIPT, port: PORT }; saveConfig();
+        resolve();
+      });
+  });
+}
+
+async function handleSetStartup(req, res) {
+  if (!isHost(req)) return json(res, 403, { error: 'Only the host computer can change this' });
+  if (!STARTUP_LNK) return json(res, 400, { error: 'Only available on Windows' });
+  let body;
+  try { body = await readJson(req); } catch { return json(res, 400, { error: 'Bad request' }); }
+  try { await setStartup(!!body.on); } catch (e) {
+    console.error('  Could not change start with Windows: ' + e.message.trim());
+    return json(res, 500, { error: 'Could not change this setting' });
+  }
+  const st = startupState();
+  console.log(st.on
+    ? `  LocalShare will start (minimized) when you sign in to Windows, on port ${st.port}.`
+    : '  LocalShare will no longer start with Windows.');
+  json(res, 200, st);
 }
 
 // ---------- handlers ----------
@@ -673,13 +735,18 @@ const server = http.createServer(async (req, res) => {
     if (m === 'POST' && crossSite(req)) { req.resume(); return json(res, 403, { error: 'Cross-site request refused' }); }
     // Open to everyone: the page itself, the session check and the login.
     if (m === 'GET' && p === '/api/session') {
-      return json(res, 200, { locked: !authed(req), host: isHost(req), passcode: !!config.passHash });
+      const host = isHost(req);
+      return json(res, 200, {
+        locked: !authed(req), host, passcode: !!config.passHash,
+        startup: host && STARTUP_LNK ? startupState() : null,
+      });
     }
     if (m === 'POST' && p === '/api/login') return await handleLogin(req, res);
     if (p === '/events' || p.startsWith('/api/') || p.startsWith('/files/')) {
       if (!authed(req)) { req.resume(); return json(res, 401, { error: 'Passcode required' }); }
     }
     if (m === 'POST' && p === '/api/passcode') return await handleSetPasscode(req, res);
+    if (m === 'POST' && p === '/api/startup') return await handleSetStartup(req, res);
     if (m === 'GET' && p === '/events') return handleEvents(req, res, url);
     if (m === 'GET' && p === '/api/history') return handleHistory(res, url);
     if (m === 'POST' && p === '/api/message') return await handleMessage(req, res);

@@ -38,6 +38,21 @@ Picking a folder isn't possible on iPhone/iPad (Safari doesn't support it); the 
 
 To stop, close the console window on the host. Everyone's chat stops with it.
 
+## Start with Windows
+
+To have LocalShare running whenever you sign in to Windows:
+
+1. On the **host computer**, click the **lock icon** next to your name at the bottom of the rooms list.
+2. Tick **Start LocalShare when I sign in to Windows**.
+
+From then on it starts minimized to the taskbar at sign-in, on the port it's using now, without asking for a port or opening the browser. Close its window to stop it as usual.
+
+- **Turn it off:** untick the box, or switch off **LocalShare** in Windows **Settings › Apps › Startup**.
+- **Moved LocalShare?** The box shows unticked in the moved copy. Tick it again so the new location starts instead.
+- **Different port?** Start LocalShare on the new port (`--port 9000`), then untick the box and tick it again.
+
+It works by putting a `LocalShare` shortcut in your Startup folder (`shell:startup`). Nothing else is installed.
+
 **First run:** Windows Firewall will ask whether to allow LocalShare. Tick **Private networks** and click Allow, or other devices won't be able to connect.
 
 ### Junk is left out

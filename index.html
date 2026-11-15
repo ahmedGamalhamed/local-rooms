@@ -296,6 +296,8 @@ dialog#secDlg::backdrop{background:var(--scrim)}
 .showpw{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);cursor:pointer}
 .dlgactions{display:flex;gap:8px;justify-content:flex-end}
 .dlgactions #secRemove{color:var(--bad);margin-right:auto}
+.startsec{border-top:1px solid var(--border);margin-top:8px;padding-top:14px}
+.startsec .showpw{font-size:14px;color:var(--text)}
 .me .iconbtn{width:36px;height:36px}
 
 @keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
@@ -344,7 +346,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
     <div class="me">
       <div class="avatar" id="meAvatar"></div>
       <label>Your name<input id="name" maxlength="40" autocomplete="off" title="Click to change your name"></label>
-      <button class="iconbtn" id="secBtn" hidden aria-label="Passcode settings" title="Passcode settings"><svg class="i"><use href="#i-lock"/></svg></button>
+      <button class="iconbtn" id="secBtn" hidden aria-label="Settings" title="Settings"><svg class="i"><use href="#i-lock"/></svg></button>
     </div>
   </nav>
 
@@ -404,7 +406,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
 
 <dialog id="secDlg" aria-labelledby="secTitle">
   <form method="dialog" id="secForm" autocomplete="off">
-    <div class="dlghead"><h2 id="secTitle">Passcode</h2><button class="iconbtn" type="button" id="secClose" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+    <div class="dlghead"><h2 id="secTitle">Settings</h2><button class="iconbtn" type="button" id="secClose" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
     <p class="secstate" id="secState"></p>
     <label for="secInput" id="secLabel">New passcode</label>
     <input id="secInput" class="field" type="password" autocomplete="new-password" placeholder="At least 4 characters">
@@ -415,6 +417,10 @@ dialog#secDlg::backdrop{background:var(--scrim)}
       <button class="btn primary" type="submit" id="secSave">Save</button>
     </div>
     <p class="hint">Only this computer can change this. It never needs the passcode itself.</p>
+    <div class="startsec" id="startSec" hidden>
+      <label class="showpw"><input type="checkbox" id="startChk"> Start LocalShare when I sign in to Windows</label>
+      <p class="hint" id="startHint"></p>
+    </div>
   </form>
 </dialog>
 
@@ -1859,7 +1865,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
 
   // ---------- passcode ----------
   const lockEl = $('#lock'), lockInput = $('#lockInput'), lockErr = $('#lockErr');
-  let isHost = false, hasPasscode = false, started = false;
+  let isHost = false, hasPasscode = false, started = false, startup = null;
 
   function setPasscodeState(on) {
     hasPasscode = on;
@@ -1881,7 +1887,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
   }
   function checkSession() {
     return fetch('/api/session').then((r) => r.json()).then((s) => {
-      isHost = s.host; setPasscodeState(s.passcode);
+      isHost = s.host; setPasscodeState(s.passcode); startup = s.startup;
       $('#secBtn').hidden = !isHost;
       if (s.locked) showLock(); else start();
     }).catch(() => { if (!started) setTimeout(checkSession, 2000); });
@@ -1919,6 +1925,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
       : 'Passcode is <b>off</b>. Anyone on this network can join.';
     $('#secLabel').textContent = hasPasscode ? 'Change passcode' : 'New passcode';
     $('#secRemove').hidden = !hasPasscode;
+    showStartup();
     if (secDlg.showModal) secDlg.showModal(); else secDlg.setAttribute('open', '');
     secInput.focus();
   }
@@ -1942,6 +1949,27 @@ dialog#secDlg::backdrop{background:var(--scrim)}
     savePasscode(p);
   });
   $('#secRemove').addEventListener('click', () => savePasscode(null));
+
+  // Host on Windows only: start LocalShare at sign-in.
+  function showStartup() {
+    $('#startSec').hidden = !startup;
+    if (!startup) return;
+    $('#startChk').checked = startup.on;
+    $('#startHint').textContent = 'It starts minimized on port ' + startup.port + ' and doesn’t open the browser.'
+      + (startup.on ? ' To change the port, start LocalShare on the new one, then untick and tick this again.' : '');
+  }
+  $('#startChk').addEventListener('change', (e) => {
+    const box = e.target, on = box.checked;
+    box.disabled = true; secErr.textContent = '';
+    fetch('/api/startup', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ on }),
+    }).then((r) => r.json().then((d) => ({ ok: r.ok, d }))).then(({ ok, d }) => {
+      if (!ok) { secErr.textContent = d.error || 'Could not save'; return; }
+      startup = d;
+      toast(d.on ? 'LocalShare will start when you sign in to Windows' : 'LocalShare won’t start with Windows');
+    }).catch(() => { secErr.textContent = 'Could not save. Is LocalShare still running?'; })
+      .finally(() => { box.disabled = false; showStartup(); });
+  });
 
   checkSession();
 })();
