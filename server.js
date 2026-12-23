@@ -776,6 +776,9 @@ function openBrowser(url) {
   exec(cmd, () => {});
 }
 
+// The hosted site from remote/ (also linked in index.html).
+const REMOTE_URL = 'https://localshare-remote.ahmed-gamalhamed5.workers.dev/';
+
 function onReady() {
   const urls = lanAddresses().map((ip) => `http://${ip}:${PORT}`);
   console.log('');
@@ -792,6 +795,8 @@ function onReady() {
   } else {
     console.log('  (No network connection found — only this computer can connect.)');
   }
+  console.log('');
+  console.log('  Devices on other networks (remote rooms): ' + REMOTE_URL);
   console.log('');
   console.log(config.passHash
     ? '  Passcode: ON. Other devices must enter it to join.'

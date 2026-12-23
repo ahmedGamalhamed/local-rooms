@@ -141,7 +141,7 @@ LocalShare itself only works on one network. For devices that can't reach each o
 
 ### Use it
 
-1. Open the site (for example `https://localshare-remote.<your-subdomain>.workers.dev`) and click **Make a room**. Give it a name if you like.
+1. In LocalShare, click **Open a remote room** in the sidebar (the address is also in the console window), then click **Make a room**. Give it a name if you like.
 2. The **Files** panel shows the room's link and a QR code. Open that link on the other device.
 3. Chat and share files as in LocalShare.
 
@@ -170,7 +170,7 @@ npx wrangler login
 npx wrangler deploy
 ```
 
-Wrangler prints the site's address. To try it locally first, run `npx wrangler dev` and open `http://localhost:8787`.
+Wrangler prints the site's address. LocalShare links to it from `index.html` (`remoteLink`) and `server.js` (`REMOTE_URL`): if you host your own copy, change both and rebuild. To try it locally first, run `npx wrangler dev` and open `http://localhost:8787`.
 
 The files are `remote/worker.js` (the Worker, plus one Durable Object per room) and `remote/index.html` (the page, which reuses most of LocalShare's `index.html`).
 
