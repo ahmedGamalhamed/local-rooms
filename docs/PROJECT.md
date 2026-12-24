@@ -5,7 +5,7 @@ How the project works. Where the work stands is in [HANDOVER.md](HANDOVER.md).
 ## What it is
 
 Chat rooms and file sharing between devices on one network. One PC hosts, everyone else joins in a browser, and AI
-agents join by MCP or plain web requests. The other computers never need our program: what a page can't do itself, it
+agents join by MCP or plain web requests. Claude on the host can also work in a folder on a computer without internet. The other computers never need our program: what a page can't do itself, it
 gives as one line to paste into PowerShell. For people who move work between computers, including locked-down ones.
 **Local first:** the app in the repo root is the main product. `remote/` is a separate hosted version.
 
@@ -18,20 +18,23 @@ gives as one line to paste into PowerShell. For people who move work between com
 | `test/agents.test.mjs` | Tests: agents, MCP, passcode, key, signed links |
 | `test/machines.test.mjs` | Tests: deleting, expiry, pictures over MCP, the commands, handoffs between two git clones, the PowerShell functions |
 | `test/web.test.mjs` | Tests: handing work over from the page, with only git and PowerShell on the other computer |
-| `test/start.mjs` | Starts a real server in `test/.tmp-*` for both |
+| `test/computer.test.mjs` | Tests: Claude working on another computer, with a real worker and a stand-in Claude |
+| `test/fake-claude.mjs` | The stand-in: speaks Claude Code's stream-json and calls the tools a message lists |
+| `test/start.mjs` | Starts a real server in `test/.tmp-*` for all of them |
 | `build.ps1`, `sea-config.json` | Build `dist/LocalShare.exe` (Node single executable). The exe is committed. |
 | `remote/` | Remote rooms: a Cloudflare Worker with a Durable Object per room. Shares no code or rooms with the app. |
 | `docs/superpowers/specs/` | Designs |
 
 Data lives beside `server.js` or the exe, in `LocalShare Files/`: a folder per room, and `.chat/` with
-`<room>.jsonl` (messages) and `config.json` (passcode hash, secret, agent salt). Not in git.
+`<room>.jsonl` (messages), `config.json` (passcode hash, secret, agent salt) and `claude/<id>/` (one per connected folder:
+`state.json`, `log.jsonl` with the chat, and `empty/`, where Claude Code starts). Not in git.
 
 ## Commands
 
 | Task | Command |
 | --- | --- |
 | Run | `node server.js --port 8971` (add `--no-open` to leave the browser alone) |
-| Test | `node --test` |
+| Test | `node --test` (minutes, and more on a busy PC: tests that wait for PowerShell can then time out, so run one file alone before believing a failure). `LOCALSHARE_EXE=1` makes `computer.test.mjs` and `web.test.mjs` test `dist/LocalShare.exe` instead of the source |
 | Build the exe | `powershell -ExecutionPolicy Bypass -File build.ps1` (close a running LocalShare.exe first) |
 | Remote rooms locally | `pnpm dlx wrangler dev` in `remote/` |
 
@@ -58,6 +61,14 @@ Data lives beside `server.js` or the exe, in `LocalShare Files/`: a folder per r
 - **Handoff:** `runHandoff` builds a patch in a git index of its own, from the newest commit the remote has. `secretFile` and
   `secretIn` decide what stays behind. `runTake` tries the patch in its own index, shows it, then applies the same bytes, with git hooks off. Agents without the
   program follow `HANDOFF_GUIDE`, which uses plain git commands: anything cleverer trips their permission prompts.
+- **Claude on another computer:** three parts in `server.js`, plus the "Claude on another computer" part of the page.
+  Design: [2026-12-24-claude-on-an-offline-computer-design.md](superpowers/specs/2026-12-24-claude-on-an-offline-computer-design.md).
+  - `workerMain` runs on the other computer. `/api/computer/run.js` sends it as text and the pasted line runs it. It holds a
+    stream to the host (`/api/worker/stream`), does the jobs, and **decides itself what needs a yes**.
+  - `handleComputer` serves the page: a stream of the chat (`/api/computer/events`) and what the person says or answers.
+  - `startClaude` runs Claude Code here with no tools of its own, in an empty folder. Its only tools are `COMPUTER_TOOLS`, over
+    `/api/computer/mcp`. `claudeSays` stops it if it reports any other tool. Prompt caching is Claude Code's own.
+  - Keys: `computerKey(kind, id)`, a different one for the worker, the page and MCP. A new passcode ends them all.
 - **Bodies arrive late:** `req.allowed()` checks again once a body is in, so a revoked key can't finish a request it had open.
 - **Ids:** pages see sender ids scrambled (`shown`), and only the server gives out `agent-` ids (`givenId`).
 
@@ -73,6 +84,15 @@ Data lives beside `server.js` or the exe, in `LocalShare Files/`: a folder per r
 - A name can be used again after its file is gone, so `removeEvents` deletes a file only for the newest message with that name.
 - No `.git` from someone else, sent or pulled (`sanitizeFilename`): its config can run commands.
 - Nothing is sent to a computer found by searching before the user has confirmed it (`connectTo`).
+- `workerMain` is sent as text: ASCII only, nothing from the rest of the file, no dependencies, and nothing newer than Node 14.
+- The worker must work in a folder it can't trust. It never runs git, because a folder's settings can name a program for git to run.
+  It starts Windows programs by full path (`system`), because a bare name is looked for in the folder first. It follows no links when
+  it searches. Searches run in a thread that can be ended (`scan`), because a pattern can take forever.
+- What a question shows must be what happens: put text from Claude or a file through `shown`, and mark every cut.
+- `/api/computer/*` and `/api/worker/*` are dispatched before the passcode check and check their own keys. People's routes there
+  also need `isPerson` (the host or a passcode cookie, never the agent key).
+- Only the page that made the line, and the terminal it was pasted in, answer Claude's questions. The host page must not be able
+  to: an agent on the host could answer from there.
 - MCP pictures get their type from the file's bytes (`imageType`), never its name: a wrong type can break an agent's whole chat.
 
 ## Gotchas
@@ -81,6 +101,10 @@ Data lives beside `server.js` or the exe, in `LocalShare Files/`: a folder per r
   fallback, which must run inside the open dialog because everything outside it is inert.
 - PowerShell 5.1 guesses the wrong charset without `charset=utf-8` on JSON, and Arabic breaks.
 - Some MCP clients drop a tool call after 60 seconds, so waits over MCP stop at 50.
+- Claude Code reads a message that starts with `/` as a command and `@file` as a file of the host. So `briefing` always sends a
+  text block first, and Claude starts in an empty folder.
+- Claude Code's own shell sets `NoDefaultCurrentDirectoryInExePath`, which hides programs planted in a folder. The tests remove it.
+- `LOCALSHARE_CLAUDE` names the Claude Code to run, for tests. A `.mjs` file is run with Node.
 - Ports: 8971 by default, UDP 41780 for `pull` to find the host.
 
 ## Services

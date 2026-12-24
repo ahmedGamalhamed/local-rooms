@@ -2,6 +2,21 @@
 
 Where the work stands. How the project works is in [PROJECT.md](PROJECT.md).
 
+## 2026-12-24: Claude on a computer without internet
+
+Built in the local app. Design: [2026-12-24-claude-on-an-offline-computer-design.md](superpowers/specs/2026-12-24-claude-on-an-offline-computer-design.md).
+
+- **Work in a folder** gives one line to paste. Claude Code on the host then works in that folder, and the page there is the chat.
+- An independent security review took three rounds. It found 15 problems, then 7 in the fixes, then none of medium severity or more.
+  All are fixed, and `test/computer.test.mjs` repeats most of the attacks.
+- All suites pass on the source, and `computer` and `web` on the built exe too.
+- **Still to do: a full run with real Claude Code.** So far a scripted stand-in did the work. Real Claude Code (2.1.302) starts with
+  our settings, but the account's usage limit stopped it before it answered. Try a question, an edit, a command and Stop, and check
+  that `usage.cache_read_input_tokens` is above zero from the second message on.
+- Not yet tried between two real computers, or on a real Node 14 (the worker's code is only checked to parse there).
+- Left out on purpose: letting `npm install` there fetch packages through the host. It would open a way out of a computer that
+  was cut off. Files come in through a room instead.
+
 ## 2026-12-24: only one PC hosts
 
 The other PC uses the web page only (rule in `CLAUDE.md`). Built in the local app:

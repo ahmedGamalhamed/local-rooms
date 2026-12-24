@@ -51,6 +51,38 @@ Good to know:
 - **The instructions tell agents to be careful:** to treat room messages as requests rather than orders, and to ask you before sharing secrets, deleting anything or running code from the room. That is guidance, not a lock. Keep your agent's own permission prompts on.
 - If the host computer's address changes, give agents the new instructions.
 
+## Work with Claude on a computer without internet
+
+Claude runs on the host, which has internet, and works in one folder on the other computer. That computer needs only Node.js (14 or newer) and this page. Nothing gets installed there, and it talks to nothing but the host.
+
+**On the host, once:** install [Claude Code](https://code.claude.com/docs) and sign in by running `claude`.
+
+**On the computer without internet:**
+
+1. Open LocalShare in the browser and click **Work in a folder** at the top of the rooms list.
+2. Pick what Claude may do there, and click **Copy the line**.
+3. Open a terminal in the project's folder and paste it. Leave that window open. Closing it stops Claude.
+4. On the host, open LocalShare and click **Allow**. It asks once per folder.
+5. Go back to the page and tell Claude what to do. You can paste a screenshot too.
+
+You choose how much it may do. To change it later, click **Options › Change it** and paste the new line.
+
+| | Reads files | Changes files | Runs commands |
+| --- | --- | --- | --- |
+| **Look only** | yes | no | no |
+| **Ask me first** | yes | asks | asks |
+| **Edit freely** | yes | yes | asks |
+| **Do everything** | yes | yes | yes |
+
+A question shows the exact change or command, on the page and in the terminal. Answer in either place. Each change can be undone from the chat while that terminal stays open. **Stop** ends what Claude is doing. A command it left running, such as a dev server, has its own stop button, and **New chat** ends those too.
+
+- **It stays in the folder.** Claude can't open files outside it or write inside `.git`. It asks before it reads a file that may hold secrets, such as `.env`. A command you say yes to can reach whatever you can, so read it first.
+- **Missing a package?** Drop the file into a room from a computer with internet, and tell Claude its name and the room.
+- **Go on from another device:** **Options › Copy the link**, for example to say yes from your phone. Whoever has the link and the passcode can do the same, so keep it to yourself.
+- **Prefer Claude Code itself?** **Options** has a command that lets Claude Code on the host work in that folder. Its questions still come to the page.
+- **It uses the host owner's Claude account and limits**, so allow only computers of your own.
+- **What Claude reads there goes to Anthropic, through the host.** If the computer is cut off by a rule, and not just by circumstance, check that this is allowed.
+
 ## Move unfinished work to another computer
 
 For a project in git that is cloned on both computers. Only one computer runs LocalShare. The other needs its page open, git, and the PowerShell that comes with Windows.
