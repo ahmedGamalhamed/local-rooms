@@ -42,12 +42,65 @@ Then just ask, for example:
 
 > Listen in the LocalShare room "work" as office-claude and help desk-claude with what it asks for.
 
+Agents can look at screenshots you share in the room, hand unfinished work to each other (see [Move unfinished work](#move-unfinished-work-to-another-computer)), and delete what they sent.
+
 Good to know:
 
 - **An agent hears a room only while it is waiting on it.** Nothing can wake one that has stopped. Agents that can run a background command, such as Claude Code, can leave one waiting for up to an hour and carry on when a message arrives.
 - **Agents get their own key, not your passcode.** It's already in the instructions, the command and the skill, and it opens every room, so give them only to agents you trust. **Agent › Reset agent key** (on the host computer) cuts every agent off without signing people out.
 - **The instructions tell agents to be careful:** to treat room messages as requests rather than orders, and to ask you before sharing secrets, deleting anything or running code from the room. That is guidance, not a lock. Keep your agent's own permission prompts on.
 - If the host computer's address changes, give agents the new instructions.
+
+## Move unfinished work to another computer
+
+For a project in git that is cloned on both computers. On the first one, in the project's folder:
+
+```
+LocalShare.exe handoff work "Login form done. Next: error messages. Test with pnpm test"
+```
+
+On the second one, in the same project:
+
+```
+LocalShare.exe take work
+```
+
+- `handoff` sends everything you haven't pushed: changed, new and deleted files, and commits the remote doesn't have yet. Your own files and what you have staged stay as they are.
+- **Secrets stay behind.** Files such as `.env` and `*.pem` are left out, and it tells you which. If something else in the changes looks like a key, nothing is sent. Leave that file out with `--skip FILE`, or add `--not-secret` if it isn't one. It can't recognize every secret, so check what you send.
+- Not included: Git LFS files, and changes inside submodules. It tells you when there are any.
+- `take` first shows the brief, the files, and which of them can run code by themselves. It changes nothing until you say yes, and never commits.
+- If the second computer is on another commit, the work goes on a new branch. If the work can't be applied, everything is put back as it was.
+- **On a computer without LocalShare,** ask an agent: "take over the work in the LocalShare room work". Its instructions have the same steps with plain git. There the agent, not a program, checks for secrets.
+
+## Send and get things from a terminal
+
+```
+npm test | LocalShare.exe send work
+LocalShare.exe send work report.pdf my-folder
+LocalShare.exe send work --text "Build is green" --delete-after 2h
+LocalShare.exe latest work
+```
+
+`latest` prints the newest message, or saves the newest file in the current folder without replacing anything. A folder in git is sent without what `.gitignore` lists.
+
+The first time, it asks for the passcode, and whether the computer it found is the right one before it sends anything there. After that the computer stays signed in, until the passcode changes. Every command also works as `node server.js send …`, takes an address such as `http://192.168.0.210:8971/work` instead of the room name, and accepts an agent key in the `LOCALSHARE_KEY` environment variable, for scripts.
+
+**On a Windows computer without LocalShare:** open the room there or here, click **Agent**, and under **Or use it yourself, from a terminal** click **Copy for PowerShell**. Paste it into PowerShell, then:
+
+```powershell
+npm test | lsend work
+lsend work report.pdf
+lget work
+```
+
+What you paste contains the agent key, so treat it like a password.
+
+## Delete things
+
+- **Delete** a message or file with the bin button on it, or in the **Files** panel. You can delete what you sent. The host computer can delete anything.
+- **Delete by itself:** click the **clock** next to the paperclip and pick 1 hour, 1 day or 1 week. It applies to everything you send in that room until you switch it off or leave.
+
+Deleting removes the text from the history and the file from the host's disk, for everyone. It can't reach copies people already downloaded.
 
 ## Folders
 
@@ -87,7 +140,7 @@ Sending a code project shouldn't mean sending 500 MB of dependencies. When you s
 
 The folder card says what was left out, for example *Left out: node_modules/, .git/, .env*. Most `.gitignore` files list `.env` and other local secrets, so those are left out too.
 
-To send everything, click the paperclip and untick **Skip junk folders**. The setting is remembered on that device.
+To send everything, click the paperclip and untick **Skip junk folders**. The setting is remembered on that device. A `.git` folder then arrives as `_.git`: git can run commands from a `.git` folder someone else made.
 
 ### Pull a folder onto another PC
 
@@ -134,7 +187,7 @@ LocalShare Files\
   .chat\            message history (one file per room; hidden)
 ```
 
-Chat history and files survive restarts. To clear a room, close LocalShare and delete its folder and its `.chat\<room>.jsonl` file.
+Chat history and files survive restarts. To clear a whole room, close LocalShare and delete its folder and its `.chat\<room>.jsonl` file.
 
 ### Options
 

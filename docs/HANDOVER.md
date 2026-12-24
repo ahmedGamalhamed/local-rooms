@@ -2,6 +2,19 @@
 
 Where the work stands. How the project works is in [PROJECT.md](PROJECT.md).
 
+## 2026-12-24: moving between machines
+
+Built in the local app. Design: [2026-12-24-moving-between-machines-design.md](superpowers/specs/2026-12-24-moving-between-machines-design.md).
+
+- `handoff` and `take` move uncommitted work, with secrets left out. Agents without the program do it with git.
+- Messages and files can be deleted, or sent so that they delete themselves.
+- `send` and `latest` for the terminal, and PowerShell functions for computers without LocalShare.
+- Agents see screenshots over MCP.
+- Fixed on the way: names in shared folders lost their leading dot, and a shared folder could be changed by anyone signed in.
+- An independent security review found 5 serious problems and about 20 smaller ones. All are fixed, and
+  `test/machines.test.mjs` repeats most of the attacks. Checked by hand only: a full disk, sparse checkouts, submodules, Git LFS.
+- Tried with two real Claude agents in two clones on one PC. Not yet tried between two real computers.
+
 ## 2026-12-24: agents in rooms, passcode by default
 
 Built in the local app. Design: [2026-12-24-agents-in-rooms-design.md](superpowers/specs/2026-12-24-agents-in-rooms-design.md).
@@ -17,13 +30,3 @@ Built in the local app. Design: [2026-12-24-agents-in-rooms-design.md](superpowe
 
 - One passcode covers every room. A passcode per room is not built; the owner has not asked for it in those words.
 - Remote rooms (`remote/`) have none of this. Local comes first.
-
-## Ideas not started
-
-From research into what slows down a developer who moves between machines, best first:
-
-1. **Work handoff:** a skill that sends a short brief, the uncommitted diff and the base commit; the other side checks the
-   commit and shows the diff before applying it. Must leave out secrets.
-2. **Delete and expiry for messages and files.** Needed before anything meant for secrets, such as sending a `.env`.
-3. **Terminal in and out:** `send` and `latest` commands, plus PowerShell one-liners for PCs without LocalShare.
-4. **Images over MCP:** `get_file` returns screenshots as images, not only as a link.

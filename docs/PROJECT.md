@@ -12,9 +12,11 @@ agents join by MCP or plain web requests. For people who move work between compu
 
 | Path | What it is |
 | --- | --- |
-| `server.js` | The whole server, CommonJS, no dependencies, Node 22+. Also the `pull` command (at the bottom). |
+| `server.js` | The whole server, CommonJS, no dependencies, Node 22+. Also the commands `pull`, `send`, `latest`, `handoff` and `take` (at the bottom). |
 | `index.html` | The whole page: styles, markup, script |
-| `test/agents.test.mjs` | Tests: agents, MCP, passcode, key, signed links. Each starts a real server in `test/.tmp-*`. |
+| `test/agents.test.mjs` | Tests: agents, MCP, passcode, key, signed links |
+| `test/machines.test.mjs` | Tests: deleting, expiry, pictures over MCP, the commands, handoffs between two git clones, the PowerShell functions |
+| `test/start.mjs` | Starts a real server in `test/.tmp-*` for both |
 | `build.ps1`, `sea-config.json` | Build `dist/LocalShare.exe` (Node single executable). The exe is committed. |
 | `remote/` | Remote rooms: a Cloudflare Worker with a Durable Object per room. Shares no code or rooms with the app. |
 | `docs/superpowers/specs/` | Designs |
@@ -43,7 +45,14 @@ Data lives beside `server.js` or the exe, in `LocalShare Files/`: a folder per r
 - **Instructions:** `agentGuide` writes the paste-in text and the body of the skill. Shared safety rules are `PEER_RULES`.
 - **Who gets in** (`authed`): the host (loopback **and** a localhost Host header), a cookie from the lock screen, or the
   agent key as a bearer token. `signed` / `hasSignedLink` make time-limited links that cover one method and address.
-
+- **Deleting:** `removeEvents` takes events out of the room, their files off the disk, rewrites the `.jsonl` and tells open
+  pages (`{type: 'gone', ids}`). `removeExpired` does the same for events past their `exp`, every 5 seconds and at start.
+  Ids are never reused: `r.last` is the highest one given out, kept as a `{"last": N}` line in the history file.
+- **Commands:** `COMMANDS` near the top of `server.js` runs one instead of the server. `connectTo` finds the host and signs in
+  for all of them. Sign-in tokens are kept in `~/.localshare.json`, per address.
+- **Handoff:** `runHandoff` builds a patch in a git index of its own, from the newest commit the remote has. `secretFile` and
+  `secretIn` decide what stays behind. `runTake` tries the patch in its own index, shows it, then applies the same bytes, with git hooks off. Agents without the
+  program follow `HANDOFF_GUIDE`, which uses plain git commands: anything cleverer trips their permission prompts.
 - **Bodies arrive late:** `req.allowed()` checks again once a body is in, so a revoked key can't finish a request it had open.
 - **Ids:** pages see sender ids scrambled (`shown`), and only the server gives out `agent-` ids (`givenId`).
 
@@ -53,6 +62,13 @@ Data lives beside `server.js` or the exe, in `LocalShare Files/`: a folder per r
 - New routes go under `/api/`, `/events` or `/files/`, which are behind the passcode. Anything else is not.
 - A file name comes from someone else. Never put one in a command we suggest; build paths with `sharedPath` or `sanitizeFilename`.
 - Never add a GET that changes something: any web page can trigger one.
+- A command runs before the rest of `server.js`, so it can only use functions and the constants above `COMMANDS`.
+- Nothing may add to or replace files in a folder once it is shared. Get the folder with `openFolder`, never by its name alone:
+  Windows also answers to short names such as `IMPORT~1`. `hold` marks what is being written, so sharing waits for it.
+- A name can be used again after its file is gone, so `removeEvents` deletes a file only for the newest message with that name.
+- No `.git` from someone else, sent or pulled (`sanitizeFilename`): its config can run commands.
+- Nothing is sent to a computer found by searching before the user has confirmed it (`connectTo`).
+- MCP pictures get their type from the file's bytes (`imageType`), never its name: a wrong type can break an agent's whole chat.
 
 ## Gotchas
 

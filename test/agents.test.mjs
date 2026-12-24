@@ -2,30 +2,10 @@
 //   node --test test/agents.test.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import http from 'node:http';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const TMP = path.join(ROOT, 'test', '.tmp-' + process.pid);
-const LAN = Object.values(os.networkInterfaces()).flat().find((a) => a.family === 'IPv4' && !a.internal)?.address;
-
-async function start(port, ...args) {
-  const dir = path.join(TMP, String(port));
-  fs.mkdirSync(dir, { recursive: true });
-  for (const f of ['server.js', 'index.html']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
-  const child = spawn(process.execPath, ['server.js', '--port', String(port), '--no-open', ...args], { cwd: dir });
-  let log = '';
-  child.stderr.on('data', (d) => { log += d; });
-  const base = await new Promise((resolve, reject) => {
-    child.stdout.on('data', (d) => { log += d; const m = /localhost:(\d+)/.exec(log); if (m) resolve('http://localhost:' + m[1]); });
-    child.on('exit', () => reject(new Error('LocalShare stopped: ' + log)));
-  });
-  return { base, port: new URL(base).port, dir, stop: () => new Promise((r) => { child.removeAllListeners('exit'); child.on('exit', r); child.kill(); }) };
-}
+import { LAN, TMP, start } from './start.mjs';
 
 // S has no passcode; the passcode tests at the end start their own.
 let S;

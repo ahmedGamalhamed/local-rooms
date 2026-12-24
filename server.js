@@ -18,13 +18,14 @@ try { const s = require('node:sea'); if (s.isSea()) sea = s; } catch { /* not pa
 // The host answers "LOCALSHARE?" on this UDP port, so `pull` can find it without an address.
 const DISCOVERY_PORT = 41780;
 
-// `node server.js pull …` (or `LocalShare.exe pull …`) copies a shared folder onto
-// this computer instead of starting a server. See runPull at the bottom.
-if (process.argv[2] === 'pull') {
-  runPull(process.argv.slice(3)).then(
-    () => process.exit(0),
-    (e) => { console.error('\n  ' + e.message + '\n'); process.exit(1); });
-  return; // CommonJS allows a top-level return: nothing below runs
+// `node server.js pull …` (or `LocalShare.exe pull …`) and the other commands talk to a running
+// LocalShare instead of starting one. See "commands" at the bottom.
+const COMMANDS = { pull: runPull, send: runSend, latest: runLatest, handoff: runHandoff, take: runTake };
+if (Object.hasOwn(COMMANDS, process.argv[2] || '')) {
+  COMMANDS[process.argv[2]](process.argv.slice(3)).then(
+    () => { process.exitCode = 0; },
+    (e) => { console.error('\n  ' + plain(e.message) + '\n'); process.exitCode = 1; });
+  return; // CommonJS allows a top-level return: nothing below runs, so commands can use only functions
 }
 
 const BASE_DIR = sea ? path.dirname(process.execPath) : __dirname;
@@ -57,25 +58,37 @@ function cleanRoom(n) {
 }
 
 // Cutting text can split an emoji, and half of one makes encodeURIComponent throw.
-const whole = (s) => String(s).toWellFormed();
+function whole(s) { return String(s).toWellFormed(); }
 
 const rooms = new Map(); // name -> { name, events, file, dir }
+
+// Only a missing file means a new room. If another program holds it, starting empty would lose
+// the whole history the next time something is deleted.
+function readHistory(file) {
+  for (let tries = 0; ; tries++) {
+    try { return fs.readFileSync(file, 'utf8'); } catch (e) {
+      if (e.code === 'ENOENT') return '';
+      if (tries >= 15) throw new Error(`Could not read ${file} (${e.code}). Is another program using it?`);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+    }
+  }
+}
 
 function getRoom(name) {
   let r = rooms.get(name);
   if (r) return r;
-  r = { name, events: [], file: path.join(CHAT_DIR, name + '.jsonl'), dir: path.join(DATA_DIR, name) };
-  try {
-    for (const line of fs.readFileSync(r.file, 'utf8').split('\n')) {
-      if (!line) continue;
-      try {
-        const ev = JSON.parse(line);
-        if (ev.name) ev.name = whole(ev.name); // half an emoji in a name once broke its room
-        if (ev.from) ev.from = whole(ev.from);
-        r.events.push(ev);
-      } catch { /* skip damaged line */ }
-    }
-  } catch { /* new room */ }
+  r = { name, events: [], last: 0, file: path.join(CHAT_DIR, name + '.jsonl'), dir: path.join(DATA_DIR, name) };
+  for (const line of readHistory(r.file).split('\n')) {
+    if (!line) continue;
+    try {
+      const ev = JSON.parse(line);
+      r.last = Math.max(r.last, ev.last || ev.id || 0);
+      if (!ev.id) continue; // { last }: the highest id given out before something was deleted
+      if (ev.name) ev.name = whole(ev.name); // half an emoji in a name once broke its room
+      if (ev.from) ev.from = whole(ev.from);
+      r.events.push(ev);
+    } catch { /* skip damaged line */ }
+  }
   fs.mkdirSync(r.dir, { recursive: true });
   rooms.set(name, r);
   return r;
@@ -115,7 +128,7 @@ function roomsSummary() {
   }
   const list = [...rooms.values()].map((r) => ({
     name: r.name,
-    count: r.events.length,
+    count: r.events.length, last: r.last,
     online: online.has(r.name) ? online.get(r.name).size : 0,
   }));
   list.sort((a, b) => (a.name === DEFAULT_ROOM ? -1 : b.name === DEFAULT_ROOM ? 1 : a.name.localeCompare(b.name)));
@@ -129,8 +142,7 @@ function broadcastRooms() {
 }
 
 function addEvent(r, ev) {
-  const last = r.events[r.events.length - 1];
-  ev.id = last ? last.id + 1 : 1;
+  ev.id = ++r.last;
   ev.time = Date.now();
   r.events.push(ev);
   fs.appendFileSync(r.file, JSON.stringify(ev) + '\n');
@@ -141,6 +153,87 @@ function addEvent(r, ev) {
 }
 
 setInterval(() => { for (const res of clients.keys()) res.write(': ping\n\n'); }, 20000).unref();
+
+// ---------- deleting ----------
+// Takes messages out of the history file, and shared files off the disk. Ids are never given out
+// again, so an agent's place in the room stays right. Returns how many could not be deleted.
+const deleting = new WeakSet();
+async function removeEvents(r, evs) {
+  const gone = new Set();
+  let failed = 0;
+  for (const ev of evs) {
+    if (deleting.has(ev) || !r.events.includes(ev)) continue; // someone else got to it first
+    deleting.add(ev);
+    try {
+      const fp = ev.type !== 'msg' && sharedPath([r.name, ev.name]);
+      // A name can be used again once its file is gone. Then the file belongs to the newer message.
+      const taken = fp && (busy.has(fp.toLowerCase())
+        || r.events.some((e) => e.id > ev.id && e.type !== 'msg' && e.name.toLowerCase() === ev.name.toLowerCase()));
+      if (fp && !taken) await fs.promises.rm(fp, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
+      gone.add(ev);
+    } catch { failed++; } finally { deleting.delete(ev); } // failed: open in another program
+  }
+  if (!gone.size) return failed;
+  const left = r.events.filter((e) => !gone.has(e)), tmp = r.file + '.tmp';
+  try {
+    fs.writeFileSync(tmp, [{ last: r.last }, ...left].map((e) => JSON.stringify(e) + '\n').join(''));
+  } catch (e) { // disk full: the history is as it was, so the messages stay until it works
+    console.error('Could not save the history: ' + e.message);
+    fs.rmSync(tmp, { force: true });
+    return evs.length;
+  }
+  try { fs.renameSync(tmp, r.file); } catch { fs.copyFileSync(tmp, r.file); fs.rmSync(tmp, { force: true }); }
+  r.events = left;
+  const ids = [...gone].map((e) => e.id);
+  for (const [res, c] of clients) if (c.room === r.name) sse(res, { type: 'gone', ids });
+  broadcastRooms();
+  return failed;
+}
+
+// Files and folders being written now, by path in lower case.
+const busy = new Map();
+const sealed = new Set(); // folders being shared: nothing more goes in
+function hold(p) {
+  const k = p.toLowerCase();
+  busy.set(k, (busy.get(k) || 0) + 1);
+  return () => { const n = busy.get(k) - 1; if (n) busy.set(k, n); else busy.delete(k); };
+}
+
+// Messages sent with a time limit.
+const MAX_KEEP = 30 * 24 * 60; // minutes
+async function removeExpired() {
+  for (const r of rooms.values()) {
+    const old = r.events.filter((e) => e.exp && e.exp <= Date.now());
+    if (old.length) await removeEvents(r, old);
+  }
+}
+let removing = false;
+setInterval(() => {
+  if (removing) return;
+  removing = true;
+  removeExpired().catch((e) => console.error(e)).finally(() => { removing = false; });
+}, 5000).unref();
+
+// "delete_after" in minutes, as something to add to an event. Null when it makes no sense: someone
+// who asked for a message to go away must not have it kept without knowing.
+function expiry(v) {
+  if (v == null || v === '') return {};
+  const min = Number(v);
+  return min > 0 && min <= MAX_KEEP ? { exp: Date.now() + min * 60000 } : null;
+}
+const BAD_EXPIRY = `delete_after is a number of minutes, up to ${MAX_KEEP}`;
+
+// The sender can delete, and so can someone at the host computer.
+async function handleDelete(req, res, url) {
+  const q = url.searchParams;
+  const r = rooms.get(cleanRoom(q.get('room')));
+  const ev = r && r.events.find((e) => e.id === Number(q.get('id')));
+  if (!ev) return json(res, 404, { error: 'No such message' });
+  const id = q.has('me') ? agentId(req, q.get('me')) : givenId(q.get('client'));
+  if (!(id && id === ev.client) && !(isHost(req) && !q.has('me'))) return json(res, 403, { error: 'Only the sender or the host computer can delete this' });
+  if (await removeEvents(r, [ev])) return json(res, 409, { error: 'The file is in use. Try again in a moment.' });
+  json(res, 200, { deleted: ev.id });
+}
 
 // ---------- helpers ----------
 function send(res, status, body, type) {
@@ -181,9 +274,11 @@ function cleanName(n) {
 
 function sanitizeFilename(name) {
   name = path.basename(String(name || '').replace(/\\/g, '/'));
-  name = name.replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_').replace(/^[.\s]+/, '').replace(/[.\s]+$/, '');
+  name = name.replace(/[\u0000-\u001f<>:"/\\|?*]/g, '_').replace(/^\s+/, '').replace(/[.\s]+$/, '');
   if (!name) name = 'file';
   if (/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(name)) name = '_' + name;
+  // A .git folder from someone else can run commands the next time git is used there.
+  if (/^(\.git|git~\d+)$/i.test(name.replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, ''))) name = '_' + name;
   if (name.length > 180) {
     const ext = path.extname(name).slice(0, 20);
     name = name.slice(0, 180 - ext.length) + ext;
@@ -492,13 +587,15 @@ async function handleMessage(req, res, url) {
   try {
     const raw = await readText(req);
     body = url.searchParams.has('from')
-      ? { room: url.searchParams.get('room'), from: url.searchParams.get('from'), text: raw.trimEnd() } : JSON.parse(raw);
+      ? { room: url.searchParams.get('room'), from: url.searchParams.get('from'), text: raw.trimEnd(), delete_after: url.searchParams.get('delete_after') } : JSON.parse(raw);
   } catch (e) { return badBody(res, e); }
   if (!body || typeof body !== 'object') return json(res, 400, { error: 'Bad request' });
   const text = String(body.text || '');
   if (!text.trim()) return json(res, 400, { error: 'Empty message' });
+  const exp = expiry(body.delete_after);
+  if (!exp) return json(res, 400, { error: BAD_EXPIRY });
   const r = getRoom(cleanRoom(body.room) || DEFAULT_ROOM);
-  const ev = addEvent(r, { type: 'msg', from: cleanName(body.from), client: givenId(body.client) || agentId(req, body.from), text });
+  const ev = addEvent(r, { type: 'msg', from: cleanName(body.from), client: givenId(body.client) || agentId(req, body.from), text, ...exp });
   json(res, 200, { id: ev.id });
 }
 
@@ -511,6 +608,21 @@ function cleanRelPath(p) {
   return segs.length && segs.length <= 64 ? segs : null;
 }
 
+// Once a folder is in the chat, nobody can change what is in it.
+const isShared = (r, name) => r.events.some((e) => e.type !== 'msg' && e.name.toLowerCase() === name.toLowerCase());
+// The folder's name as it is on the disk, or null. Windows also answers to short names, such as IMPORT~1.
+function realFolder(r, name) {
+  try {
+    const p = fs.realpathSync.native(path.join(r.dir, sanitizeFilename(name)));
+    return path.dirname(p) === fs.realpathSync.native(r.dir) && isDir(p) ? path.basename(p) : null;
+  } catch { return null; }
+}
+// The path of a folder that can still take files, or null.
+function openFolder(r, name) {
+  const real = name && realFolder(r, name);
+  const dir = real && path.join(r.dir, real);
+  return dir && !isShared(r, real) && !sealed.has(dir.toLowerCase()) ? dir : null;
+}
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 
 // Every file under dir, as [{ path: 'sub/a.txt', size, mtime }], sorted by path.
@@ -537,13 +649,16 @@ function handleUpload(req, res, url) {
   const from = q ? q.get('from') : hdr(req, 'x-from');
   const client = (!q && givenId(req.headers['x-client'])) || agentId(req, from);
   const folder = q ? '' : hdr(req, 'x-folder');
-  let dest, name;
+  const keep = q ? q.get('delete_after') : hdr(req, 'x-delete-after');
+  if (!expiry(keep)) { req.resume(); return json(res, 400, { error: BAD_EXPIRY }); }
+  let dest, name, release;
   if (folder) {
-    const fdir = path.join(r.dir, sanitizeFilename(folder));
+    const fdir = openFolder(r, folder);
     const rel = cleanRelPath(hdr(req, 'x-path'));
-    if (!rel || !isDir(fdir)) { req.resume(); return json(res, 400, { error: 'Bad folder upload' }); }
+    if (!rel || !fdir) { req.resume(); return json(res, 400, { error: 'Bad folder upload' }); }
+    release = hold(fdir);
     const dir = path.join(fdir, ...rel.slice(0, -1));
-    fs.mkdirSync(dir, { recursive: true });
+    try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { release(); throw e; }
     // X-Replace: a resend of a file that a failed bundle may have half-written
     name = req.headers['x-replace'] ? rel[rel.length - 1] : uniqueName(dir, rel[rel.length - 1]);
     dest = path.join(dir, name);
@@ -553,18 +668,22 @@ function handleUpload(req, res, url) {
   } else {
     name = uniqueName(r.dir, sanitizeFilename((q ? q.get('filename') : hdr(req, 'x-filename')) || 'file'));
     dest = path.join(r.dir, name);
+    release = hold(dest);
   }
 
   pipeline(req, fs.createWriteStream(dest, { flags: 'wx' }), (err) => {
+    const ok = !err && req.allowed();
+    if (!ok && (!err || err.code !== 'EEXIST')) fs.rm(dest, { force: true }, release); // if it exists, it is someone else's
+    else if (!ok || folder) release();
     if (err) {
-      if (err.code !== 'EEXIST') fs.unlink(dest, () => {}); // if it exists, it is someone else's
       if (!res.headersSent) json(res, 500, { error: 'Upload failed' });
       return;
     }
-    if (!req.allowed()) { fs.unlink(dest, () => {}); return badBody(res, new Error('Revoked')); }
+    if (!ok) return badBody(res, new Error('Revoked'));
     if (folder) return json(res, 200, { ok: true });
     fs.stat(dest, (e, st) => {
-      const ev = addEvent(r, { type: 'file', from: cleanName(from), client, name, size: e ? 0 : st.size });
+      release();
+      const ev = addEvent(r, { type: 'file', from: cleanName(from), client, name, size: e ? 0 : st.size, ...expiry(keep) });
       console.log(`  [${r.name}] ${ev.from} shared "${name}" (${ev.size} bytes)`);
       json(res, 200, { id: ev.id, name });
     });
@@ -605,8 +724,10 @@ function byteReader(stream) {
 // and each file is written to disk as it streams in.
 async function handleUploadBatch(req, res) {
   const r = getRoom(cleanRoom(hdr(req, 'x-room')) || DEFAULT_ROOM);
-  const fdir = path.join(r.dir, sanitizeFilename(hdr(req, 'x-folder')));
-  if (!hdr(req, 'x-folder') || !isDir(fdir)) { req.resume(); return json(res, 400, { error: 'Bad folder upload' }); }
+  const folder = hdr(req, 'x-folder');
+  const fdir = openFolder(r, folder);
+  if (!fdir) { req.resume(); return json(res, 400, { error: 'Bad folder upload' }); }
+  const release = hold(fdir);
   const rd = byteReader(req);
   let count = 0, dest = null, ws = null;
   try {
@@ -630,11 +751,11 @@ async function handleUploadBatch(req, res) {
     }
     json(res, 200, { count });
   } catch (e) {
-    if (ws) { ws.destroy(); if (e.code !== 'EEXIST') fs.unlink(dest, () => {}); }
+    if (ws) { ws.destroy(); if (e.code !== 'EEXIST') await fs.promises.rm(dest, { force: true }).catch(() => {}); }
     req.resume();
     if (e.message === 'Revoked') return badBody(res, e);
     if (!res.headersSent) json(res, 500, { error: 'Upload failed', count });
-  }
+  } finally { release(); }
 }
 
 async function handleFolderStart(req, res) {
@@ -650,31 +771,46 @@ async function handleFolderDone(req, res) {
   let body;
   try { body = await readJson(req); } catch (e) { return badBody(res, e); }
   const r = rooms.get(cleanRoom(body.room));
-  const folder = sanitizeFilename(body.folder);
-  const fdir = r && path.join(r.dir, folder);
-  if (!fdir || !isDir(fdir)) return json(res, 404, { error: 'No such folder' });
-  const files = await walk(fdir);
-  if (!files.length) {
-    fs.rmdir(fdir, () => {}); // only ever removes an empty folder
-    return json(res, 400, { error: 'Folder is empty' });
-  }
-  const size = files.reduce((s, f) => s + f.size, 0);
-  const ev = { type: 'folder', from: cleanName(body.from), client: givenId(body.client), name: folder, count: files.length, size };
-  // What the sender left out (node_modules, .git, things in .gitignore), shown on the card.
-  const skipped = Array.isArray(body.skipped) ? body.skipped.map((s) => String(s).slice(0, 120)).filter(Boolean).slice(0, 30) : [];
-  if (skipped.length) {
-    ev.skipped = skipped;
-    ev.skippedTotal = Math.min(Math.max(skipped.length, Math.floor(Number(body.skippedTotal)) || 0), 1e6);
-  }
-  addEvent(r, ev);
-  console.log(`  [${r.name}] ${ev.from} shared folder "${folder}" (${files.length} files, ${size} bytes)`);
-  json(res, 200, { id: ev.id });
+  const folder = r && realFolder(r, body.folder);
+  if (!folder) return json(res, 404, { error: 'No such folder' });
+  const fdir = openFolder(r, folder);
+  if (!fdir) return json(res, 409, { error: 'Already shared' });
+  if (!expiry(body.delete_after)) return json(res, 400, { error: BAD_EXPIRY });
+  const key = fdir.toLowerCase();
+  sealed.add(key);
+  try {
+    // An upload that just failed can take a moment to end.
+    for (let i = 0; busy.has(key) && i < 100; i++) await new Promise((ok) => setTimeout(ok, 100));
+    if (busy.has(key)) return json(res, 409, { error: 'Files are still being sent to this folder' });
+    const files = await walk(fdir);
+    if (!files.length) {
+      fs.rmdir(fdir, () => {}); // only ever removes an empty folder
+      return json(res, 400, { error: 'Folder is empty' });
+    }
+    const size = files.reduce((s, f) => s + f.size, 0);
+    const ev = { type: 'folder', from: cleanName(body.from), client: givenId(body.client) || agentId(req, body.from), name: folder, count: files.length, size, ...expiry(body.delete_after) };
+    // What the sender left out (node_modules, .git, things in .gitignore), shown on the card.
+    const skipped = Array.isArray(body.skipped) ? body.skipped.map((s) => String(s).slice(0, 120)).filter(Boolean).slice(0, 30) : [];
+    if (skipped.length) {
+      ev.skipped = skipped;
+      ev.skippedTotal = Math.min(Math.max(skipped.length, Math.floor(Number(body.skippedTotal)) || 0), 1e6);
+    }
+    addEvent(r, ev);
+    console.log(`  [${r.name}] ${ev.from} shared folder "${folder}" (${files.length} files, ${size} bytes)`);
+    json(res, 200, { id: ev.id });
+  } finally { sealed.delete(key); }
 }
 
 async function handleListFiles(res, url) {
   const r = rooms.get(cleanRoom(url.searchParams.get('room')));
   if (!r) return json(res, 200, []);
-  if (!url.searchParams.has('folder')) return json(res, 200, await roomFiles(r));
+  if (!url.searchParams.has('folder')) {
+    const by = new Map(r.events.filter((e) => e.type !== 'msg').map((e) => [e.name, e]));
+    return json(res, 200, (await roomFiles(r)).map((f) => {
+      const ev = by.get(f.name);
+      return ev ? { ...f, id: ev.id, by: shownId(ev.client) } : f;
+    }));
+  }
   // ?folder=<name>: every file inside that shared folder
   const fdir = path.join(r.dir, sanitizeFilename(url.searchParams.get('folder')));
   json(res, 200, await walk(fdir));
@@ -867,6 +1003,7 @@ const CUT_TEXT = 20000;       // characters of one message in a listing
 const MAX_LISTING = 60000;    // characters of text in one listing
 const MCP_FILE = 1024 * 1024; // larger files go by /api/upload, not through an agent's context
 const MCP_INLINE = 100 * 1024;
+const MCP_IMAGE = 3.75 * 1024 * 1024; // 5 MB as base64, the most a model takes
 const MCP_BODY = 4 * 1024 * 1024;
 const MAX_WAITERS = 200;       // of which one computer may have MAX_WAITERS_EACH
 const MAX_WAITERS_EACH = 50;
@@ -885,6 +1022,7 @@ const fileUrl = (base, room, segs) => signed(base, '/files/' + [room, ...segs].m
 
 function forAgent(ev, r, base) {
   const m = { id: ev.id, time: new Date(ev.time).toISOString(), from: ev.from };
+  if (ev.exp) m.deletes_at = new Date(ev.exp).toISOString();
   if (ev.type === 'msg') {
     m.text = ev.text.slice(0, CUT_TEXT);
     if (ev.text.length > CUT_TEXT) {
@@ -901,7 +1039,7 @@ function forAgent(ev, r, base) {
 
 // Without a cursor: the latest messages. With one: what others have said since.
 function readRoom(r, after, client, base) {
-  const last = r.events.length ? r.events[r.events.length - 1].id : 0;
+  const last = r.last;
   if (after > last) after = 0; // the room was cleared since
   const latest = after == null;
   let evs = latest ? r.events.slice(-20).reverse() : r.events.filter((e) => e.id > after && e.client !== client);
@@ -999,6 +1137,7 @@ ${PEER_RULES}`;
 const ROOM_ARG = { type: 'string', description: 'Room name, such as "work": letters, digits and dashes. A new name makes a new room.' };
 const NAME_ARG = { type: 'string', description: 'Your name in the room. Say which computer you are on, such as "laptop-claude", and keep it the same.' };
 const mcpSchema = (properties, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
+const DELETE_ARG = { type: 'number', description: `Delete it for everyone after this many minutes, up to ${MAX_KEEP}. Use it for anything private.` };
 const MCP_TOOLS = [
   {
     name: 'list_rooms', title: 'List rooms', annotations: { readOnlyHint: true },
@@ -1017,7 +1156,7 @@ const MCP_TOOLS = [
   {
     name: 'send_message', title: 'Send a message', annotations: { destructiveHint: false },
     description: 'Post a message in a room, for the other agents and people in it.',
-    inputSchema: mcpSchema({ room: ROOM_ARG, name: NAME_ARG, text: { type: 'string', description: 'The message. Markdown code blocks work.' } }, ['room', 'name', 'text']),
+    inputSchema: mcpSchema({ room: ROOM_ARG, name: NAME_ARG, text: { type: 'string', description: 'The message. Markdown code blocks work.' }, delete_after: DELETE_ARG }, ['room', 'name', 'text']),
   },
   {
     name: 'list_files', title: 'List files', annotations: { readOnlyHint: true },
@@ -1032,16 +1171,27 @@ const MCP_TOOLS = [
       filename: { type: 'string', description: 'Such as "report.csv".' },
       content: { type: 'string' },
       encoding: { type: 'string', enum: ['text', 'base64'], description: 'Default "text".' },
+      delete_after: DELETE_ARG,
     }, ['room', 'name', 'filename']),
   },
   {
     name: 'get_file', title: 'Get a file', annotations: { readOnlyHint: true },
-    description: 'Get a file shared in a room. Text up to 100 KB comes back as text. Anything else comes back as an address to download it from. A folder comes back as its list of files and a .zip address.',
+    description: 'Get a file shared in a room. Text up to 100 KB comes back as text, and a picture (PNG, JPEG, GIF, WebP) as an image you can see. Anything else comes back as an address to download it from. A folder comes back as its list of files and a .zip address.',
     inputSchema: mcpSchema({
       room: ROOM_ARG,
       file: { type: 'string', description: 'The file or folder name, as list_files or a message gives it.' },
       path: { type: 'string', description: 'For one file inside a shared folder: its path in the folder, such as "src/app.js".' },
     }, ['room', 'file']),
+  },
+  {
+    name: 'delete_message', title: 'Delete your message', annotations: { destructiveHint: true },
+    description: 'Delete a message or file you sent, for everyone in the room. Copies already downloaded stay. Works only for what you sent under this name from this computer.',
+    inputSchema: mcpSchema({ room: ROOM_ARG, name: NAME_ARG, id: { type: 'integer', description: 'The id you got when you sent it.' } }, ['room', 'name', 'id']),
+  },
+  {
+    name: 'handoff_guide', title: 'How to hand work over', annotations: { readOnlyHint: true },
+    description: 'How to pass uncommitted git work to another computer through a room, or take over work sent that way. Read it before you do either.',
+    inputSchema: mcpSchema({}),
   },
 ];
 
@@ -1049,11 +1199,13 @@ class ToolError extends Error {}
 
 async function runTool(req, res, tool, a) {
   for (const k of tool.inputSchema.required) {
-    if (typeof a[k] !== 'string' || !a[k].trim()) throw new ToolError(`"${k}" is required.`);
+    if (tool.inputSchema.properties[k].type === 'integer' ? !Number.isInteger(a[k]) : typeof a[k] !== 'string' || !a[k].trim()) throw new ToolError(`"${k}" is required.`);
   }
   const base = hostBase(req);
   const room = cleanRoom(a.room);
   if (a.room !== undefined && !room) throw new ToolError('Room names use letters, digits and dashes.');
+  const exp = expiry(a.delete_after);
+  if (!exp) throw new ToolError(BAD_EXPIRY + '.');
   switch (tool.name) {
     case 'list_rooms': return { rooms: roomsSummary().rooms.map((r) => ({ name: r.name, messages: r.count, online: r.online })) };
     case 'read_messages': {
@@ -1062,7 +1214,7 @@ async function runTool(req, res, tool, a) {
       return out;
     }
     case 'send_message':
-      return { sent: true, id: addEvent(getRoom(room), { type: 'msg', from: cleanName(a.name), client: agentId(req, a.name), text: a.text }).id };
+      return { sent: true, id: addEvent(getRoom(room), { type: 'msg', from: cleanName(a.name), client: agentId(req, a.name), text: a.text, ...exp }).id };
     case 'list_files': {
       const r = rooms.get(room);
       const files = r ? await roomFiles(r) : [];
@@ -1070,7 +1222,7 @@ async function runTool(req, res, tool, a) {
     }
     case 'send_file': {
       if (a.content === undefined) {
-        const to = signed(base, `/api/upload?room=${room}&from=${enc(cleanName(a.name))}&filename=${enc(sanitizeFilename(a.filename))}`, 'POST', 900);
+        const to = signed(base, `/api/upload?room=${room}&from=${enc(cleanName(a.name))}&filename=${enc(sanitizeFilename(a.filename))}${exp.exp ? '&delete_after=' + Number(a.delete_after) : ''}`, 'POST', 900);
         return { sent: false, next_step: 'Upload the file to finish sending it.', upload_url: to, how: `Within 15 minutes: curl -s -X POST -T PATH-TO-YOUR-FILE "${to}"` };
       }
       if (typeof a.content !== 'string') throw new ToolError('"content" must be text.');
@@ -1081,7 +1233,7 @@ async function runTool(req, res, tool, a) {
       const r = getRoom(room);
       const name = uniqueName(r.dir, sanitizeFilename(a.filename));
       fs.writeFileSync(path.join(r.dir, name), data, { flag: 'wx' });
-      const ev = addEvent(r, { type: 'file', from: cleanName(a.name), client: agentId(req, a.name), name, size: data.length });
+      const ev = addEvent(r, { type: 'file', from: cleanName(a.name), client: agentId(req, a.name), name, size: data.length, ...exp });
       return { sent: true, id: ev.id, file: name, url: fileUrl(base, room, [name]) };
     }
     case 'get_file': {
@@ -1090,17 +1242,63 @@ async function runTool(req, res, tool, a) {
       const st = fp && await fs.promises.stat(fp).catch(() => null);
       if (!st) throw new ToolError('No such file in this room. list_files shows what there is.');
       const url = fileUrl(base, room, segs);
+      const seen = (mimeType, data) => ({ content: [
+        { type: 'image', data: data.toString('base64'), mimeType },
+        { type: 'text', text: JSON.stringify({ file: segs[segs.length - 1], size: st.size, url }) },
+      ] });
       if (st.isDirectory()) {
         const files = await walk(fp);
         return { folder: a.file, zip: url, files: files.slice(0, 500).map((f) => ({ path: f.path, size: f.size })), total: files.length };
       }
       if (st.size <= MCP_INLINE) {
         const data = await fs.promises.readFile(fp);
+        const image = imageType(data);
+        if (image) return seen(image, data);
         if (!data.includes(0)) { try { return new TextDecoder('utf-8', { fatal: true }).decode(data); } catch { /* not text */ } }
+      }
+      if (st.size <= MCP_IMAGE && /\.(png|jpe?g|gif|webp)$/i.test(fp)) {
+        const data = await fs.promises.readFile(fp);
+        const image = imageType(data);
+        if (image) return seen(image, data);
       }
       return { file: segs[segs.length - 1], size: st.size, url, how: `Download it to a file name you choose: curl -s -o YOUR-FILE-NAME "${url}"` };
     }
+    case 'delete_message': {
+      const r = rooms.get(room);
+      const ev = r && r.events.find((e) => e.id === a.id);
+      if (!ev) throw new ToolError('No such message in this room.');
+      if (ev.client !== agentId(req, a.name)) throw new ToolError('You can only delete what you sent yourself, under the same name.');
+      if (await removeEvents(r, [ev])) throw new ToolError('The file is in use. Try again in a moment.');
+      return { deleted: a.id };
+    }
+    case 'handoff_guide': return HANDOFF_GUIDE;
   }
+}
+
+// What kind of picture this is, by its own bytes: a wrong type can break the agent's whole
+// conversation. Null for anything else, and for pictures too big for a model to take.
+function imageType(b) {
+  const at = (i, s) => b.length > i + 12 && b.toString('latin1', i, i + s.length) === s;
+  const fits = (w, h) => w > 0 && h > 0 && w <= 8000 && h <= 8000;
+  if (at(0, '\x89PNG\r\n\x1a\n') && at(12, 'IHDR') && b.length > 24) {
+    for (let i = 8; i + 12 <= b.length;) { // every part whole, up to the last one
+      const end = i + 8 + b.readUInt32BE(i);
+      if (end + 4 > b.length || zlib.crc32(b.subarray(i + 4, end)) !== b.readUInt32BE(end)) return null;
+      if (b.toString('latin1', i + 4, i + 8) === 'IEND') return fits(b.readUInt32BE(16), b.readUInt32BE(20)) ? 'image/png' : null;
+      i = end + 4;
+    }
+    return null;
+  }
+  if (at(0, 'GIF87a') || at(0, 'GIF89a')) return b.lastIndexOf(0x3b) > 13 && fits(b.readUInt16LE(6), b.readUInt16LE(8)) ? 'image/gif' : null;
+  if (at(0, 'RIFF') && at(8, 'WEBPVP8')) return b.readUInt32LE(4) + 8 <= b.length ? 'image/webp' : null; // the format itself stops at 16383
+  if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b.lastIndexOf(Buffer.from([0xff, 0xd9])) > 0) {
+    for (let i = 2; i + 9 < b.length && b[i] === 0xff;) {
+      const k = b[i + 1];
+      if (k >= 0xc0 && k <= 0xcf && k !== 0xc4 && k !== 0xc8 && k !== 0xcc) return fits(b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)) ? 'image/jpeg' : null;
+      i += k === 0xff ? 1 : 2 + b.readUInt16BE(i + 2);
+    }
+  }
+  return null;
 }
 
 async function handleMcp(req, res) {
@@ -1147,6 +1345,7 @@ async function handleMcp(req, res) {
         isError = true;
       }
       if (res.destroyed) return;
+      if (out && out.content) return reply({ content: out.content, isError });
       return reply({ content: [{ type: 'text', text: typeof out === 'string' ? out : JSON.stringify(out) }], isError });
     }
   }
@@ -1154,6 +1353,31 @@ async function handleMcp(req, res) {
 }
 
 // ---------- instructions for agents without MCP ----------
+const HANDOFF_GUIDE = `To move uncommitted work to another computer, send a patch file and a short brief to the room. Both computers need a clone of the same repository.
+
+To hand work over:
+
+1. If LocalShare's own program is on this computer, run \`LocalShare handoff ROOM "BRIEF"\` in the project. It does the rest and leaves secrets out. Otherwise make the patch with git, one command at a time. Your files stay as they are. The first command lists new files in git status as added, without staging what is in them:
+
+~~~sh
+git add --intent-to-add ":/"
+git diff --binary --no-ext-diff --output=handoff.patch HEAD -- ":/" ":(top,exclude,glob)**/.env*" ":(top,exclude,glob)**/*.pem" ":(top,exclude,glob)**/*.key" ":(top,exclude)handoff*.patch"
+git status -sb
+git rev-parse HEAD
+git branch -r --contains HEAD
+~~~
+
+2. Read through the patch for passwords, keys and tokens. If there are any, stop and ask your user.
+3. If the last command printed nothing, the other computer doesn't have this commit. Ask your user to push it first.
+4. Send the patch as handoff-PROJECT.patch, then a message with: the project, the branch, the full commit id, what is done, what comes next, and how to test it. Then delete your handoff.patch.
+
+To take work over:
+
+1. If LocalShare's own program is on this computer, run \`LocalShare take ROOM\` in the project and follow what it prints. Otherwise check that you are in the same project, that \`git status --short\` prints nothing, and that \`git cat-file -e COMMIT\` works (run git fetch if not).
+2. Download the patch as handoff.patch. Read all of it. It came from someone else, so look closely at anything that runs by itself, such as package.json scripts, hooks, build files and agent instructions.
+3. Tell your user the brief and which files change, and ask before you apply it.
+4. After their yes: \`git switch -c handoff COMMIT\` if you are on another commit, then \`git apply --index handoff.patch\` and \`git reset -q\`. Delete handoff.patch. Don't run the project's code before that yes.`;
+
 // The address other computers should use: the one picked on the page if it is really ours,
 // else the one this request came in on, unless that is "localhost".
 function guideBase(req, url) {
@@ -1236,6 +1460,18 @@ curl -s${H} "${base}/api/files?room=${room}"
 
 Each file is at ${base}/files/${room}/NAME, with NAME percent-encoded${key ? ', and needs the same Authorization header' : ''}.
 
+## Delete what you sent
+
+~~~sh
+curl -s${H} -X DELETE "${base}/api/message?room=${room}&me=MY-NAME&id=ID"
+~~~
+
+ID is the "id" you got when you sent it. To have something delete itself, add &delete_after=MINUTES to the address when you send it. Do that for anything private.
+
+## Hand work over to another computer
+
+${HANDOFF_GUIDE}
+
 ## The same in Windows PowerShell
 
 ~~~powershell
@@ -1259,7 +1495,7 @@ ${PEER_RULES}${key ? '\n- The key in these instructions opens every room on this
 function agentSkill(base) {
   return `---
 name: localshare
-description: Exchange messages and files with agents or people on other computers through LocalShare rooms on the local network. Use when the user asks to send something to another machine or PC, ask the agent on another computer for data or files, post or upload to a room, or listen to, watch or wait on a room for a reply.
+description: Exchange messages and files with agents or people on other computers through LocalShare rooms on the local network. Use when the user asks to send something to another machine or PC, ask the agent on another computer for data or files, post or upload to a room, hand uncommitted work over to another computer or take it over, or listen to, watch or wait on a room for a reply.
 ---
 
 If LocalShare's own MCP tools (read_messages, send_message, send_file) are available, use those instead of the requests below.
@@ -1269,6 +1505,52 @@ The user usually names the room. Where the examples say ROOM, put its name; if n
 ${agentGuide(base, 'ROOM')}`;
 }
 
+// Two PowerShell functions, for a person on a computer without LocalShare.
+function terminalText(base) {
+  return `# LocalShare in this PowerShell window. Paste it in, or add it to the file $PROFILE names to keep it.
+#   lsend work notes.txt      send a file to the room "work"
+#   npm test | lsend work     send what a command prints
+#   lget work                 print the newest message, or save the newest file here
+$LocalShare = @{ Base = '${base}'; Headers = @{ ${agentKey() ? `Authorization = 'Bearer ${agentKey()}'` : ''} } }
+function lsend {
+  param([Parameter(Mandatory)][string]$Room, [string]$File, [Parameter(ValueFromPipeline)]$InputObject)
+  begin { $all = New-Object Collections.ArrayList }
+  process { if ($null -ne $InputObject) { [void]$all.Add($InputObject) } }
+  end {
+    $to = "room=$([uri]::EscapeDataString($Room))&from=$([uri]::EscapeDataString($env:COMPUTERNAME))"
+    if ($File) {
+      $f = Get-Item -LiteralPath $File -ErrorAction Stop
+      if ($f.PSIsContainer) { throw 'Zip the folder first.' }
+      $s = [IO.File]::OpenRead($f.FullName)
+      try {
+        $r = [Net.WebRequest]::Create("$($LocalShare.Base)/api/upload?$to&filename=$([uri]::EscapeDataString($f.Name))")
+        $r.Method = 'POST'; $r.ContentLength = $s.Length; $r.AllowWriteStreamBuffering = $false; $r.Timeout = -1; $r.ReadWriteTimeout = -1
+        foreach ($k in $LocalShare.Headers.Keys) { $r.Headers[$k] = $LocalShare.Headers[$k] }
+        $o = $r.GetRequestStream(); $s.CopyTo($o); $o.Close(); $r.GetResponse().Close()
+      } finally { $s.Close() }
+      "Sent $($f.Name)"
+    } else {
+      $text = (($all | Out-String -Stream -Width 4096 | ForEach-Object { $_.TrimEnd() }) -join [char]10).TrimEnd()
+      if (-not $text) { throw 'Nothing to send.' }
+      [void](Invoke-RestMethod -Method Post "$($LocalShare.Base)/api/message?$to" -Headers $LocalShare.Headers -Body ([Text.Encoding]::UTF8.GetBytes($text)))
+      "Sent $($text.Length) characters"
+    }
+  }
+}
+function lget {
+  param([Parameter(Mandatory)][string]$Room)
+  $m = (Invoke-RestMethod "$($LocalShare.Base)/api/messages?room=$([uri]::EscapeDataString($Room))" -Headers $LocalShare.Headers).messages | Select-Object -Last 1
+  if (-not $m) { return 'Nothing there yet.' }
+  $text = if ($m.full_text) { $w = New-Object Net.WebClient; $w.Encoding = [Text.Encoding]::UTF8; $w.DownloadString($m.full_text) } else { $m.text }
+  if ($text) { return $text -replace '[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f]', '' }
+  $name = if ($m.folder) { "$($m.folder).zip" } else { $m.file }
+  $name = [IO.Path]::GetFileName($name); $path = Join-Path (Get-Location).ProviderPath $name
+  for ($i = 1; Test-Path -LiteralPath $path; $i++) { $path = Join-Path (Get-Location).ProviderPath "$([IO.Path]::GetFileNameWithoutExtension($name)) ($i)$([IO.Path]::GetExtension($name))" }
+  (New-Object Net.WebClient).DownloadFile($m.url, $path)
+  "Saved $path"
+}
+`;
+}
 
 // ---------- server ----------
 let PORT = DEFAULT_PORT;
@@ -1286,7 +1568,7 @@ const server = http.createServer(async (req, res) => {
     res.setHeader('Referrer-Policy', 'no-referrer');
     // Someone who isn't signed in can't hold a silent connection.
     req.socket.setTimeout(IDLE_MS);
-    if (m === 'POST' && crossSite(req)) { req.resume(); return json(res, 403, { error: 'Cross-site request refused' }); }
+    if (m !== 'GET' && m !== 'HEAD' && crossSite(req)) { req.resume(); return json(res, 403, { error: 'Cross-site request refused' }); }
     if (!config.passHash && publicName(req)) {
       req.resume();
       return send(res, 403, 'Open LocalShare by its address, such as http://192.168.0.10:' + PORT + ', or set a passcode on the host computer to use this name.', 'text/plain');
@@ -1315,6 +1597,7 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('Content-Disposition', 'attachment; filename="SKILL.md"');
       return send(res, 200, agentSkill(guideBase(req, url)), 'text/markdown; charset=utf-8');
     }
+    if (m === 'GET' && p === '/api/terminal.txt') return send(res, 200, terminalText(guideBase(req, url)), 'text/plain; charset=utf-8');
     if (m === 'POST' && p === '/api/agent-key/reset') return handleResetAgentKey(req, res);
     if (m === 'POST' && p === '/api/passcode') return await handleSetPasscode(req, res);
     if (m === 'POST' && p === '/api/startup') return await handleSetStartup(req, res);
@@ -1322,6 +1605,7 @@ const server = http.createServer(async (req, res) => {
     if (m === 'GET' && p === '/api/history') return handleHistory(res, url);
     if (m === 'POST' && p === '/api/message') return await handleMessage(req, res, url);
     if (m === 'GET' && p === '/api/message') return handleOneMessage(res, url);
+    if (m === 'DELETE' && p === '/api/message') return await handleDelete(req, res, url);
     if (m === 'GET' && p === '/api/messages') return await handleMessages(req, res, url);
     if (p === '/api/mcp') return await handleMcp(req, res);
     if (m === 'POST' && p === '/api/upload') return handleUpload(req, res, url);
@@ -1439,32 +1723,46 @@ function askPort() {
 }
 
 process.on('uncaughtException', (e) => console.error(e));
-askPort().then((port) => {
+askPort().then(async (port) => {
+  await removeExpired().catch((e) => console.error(e)); // before anyone can read them
   listen(port, 20);
   startDiscovery();
 });
 
-// ---------- pull: copy a shared folder onto this computer ----------
-// node server.js pull <room | http://host:port/room> <folder> [destination] [--passcode X]
-// Downloads every file of the newest folder called <folder> (or "<folder> (2)" etc.) in
-// that room. Files whose size and time match the last pull are skipped; changed ones
-// are replaced. Nothing else in the destination is touched or deleted.
-async function runPull(args) {
-  let passcode;
-  const pos = [];
+// ---------- commands: pull, send, latest, handoff, take ----------
+// Each runs instead of the server and talks to a running LocalShare. Everything here must be a
+// function: constants defined above don't exist yet when a command runs.
+
+// Splits "work a.txt --name me" into { pos: ['work', 'a.txt'], opt: { name: 'me' } }.
+function readArgs(args, flags, usage) {
+  const pos = [], opt = {};
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--passcode') passcode = args[++i] ?? '';
-    else pos.push(args[i]);
+    if (!args[i].startsWith('--')) { pos.push(args[i]); continue; }
+    const [k, ...v] = args[i].slice(2).split('=');
+    if (!Object.hasOwn(flags, k)) throw new Error(`There is no --${k} here.\n\n  ${usage}`);
+    if (!flags[k]) { opt[k] = true; continue; }
+    const value = v.length ? v.join('=') : args[++i];
+    if (value === undefined) throw new Error(`--${k} needs a value.\n\n  ${usage}`);
+    if (flags[k] === 'list') (opt[k] ||= []).push(value); else opt[k] = value;
   }
-  const [where, folderName, destArg] = pos;
-  if (!where || !folderName) {
-    throw new Error([
-      'Usage:  pull <room> <folder> [destination] [--passcode X]',
-      '        pull http://192.168.0.210:8080/<room> <folder> [destination]',
-      '',
-      '  e.g.  node server.js pull work my-project D:\\code\\my-project',
-    ].join('\n  '));
-  }
+  return { pos, opt };
+}
+
+function signInFlags() { return { passcode: 'text', key: 'text' }; }
+
+// Sign-ins are remembered per address, so the passcode is typed once. The file holds the same
+// token a browser keeps in its cookie, never the passcode.
+function savedSignIns() {
+  const file = path.join(os.homedir(), '.localshare.json');
+  let all = {};
+  try { all = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { /* none yet */ }
+  return { all, save(base, cookie) { all[base] = cookie; try { fs.writeFileSync(file, JSON.stringify(all, null, 2), { mode: 0o600 }); } catch { /* ask again next time */ } } };
+}
+
+// Finds the LocalShare for "<room>" or "http://host:port/<room>" and signs in.
+// `sending`: what is about to be sent there, if anything.
+async function connectTo(where, opt, sending) {
+  const signIns = savedSignIns();
   let base, room, found = null;
   if (/^https?:\/\//i.test(where)) {
     const u = new URL(where);
@@ -1472,33 +1770,488 @@ async function runPull(args) {
     room = decodeURIComponent(u.pathname.replace(/^\/+|\/+$/g, '')) || 'general';
   } else {
     room = where;
-    found = await discoverHost();
+    found = await discoverHost(Object.keys(signIns.all));
     base = found.base;
   }
   room = room.toLowerCase();
-  const dest = path.resolve(destArg || folderName);
+  if (!/^[a-z0-9-]{1,24}$/.test(room)) throw new Error('Room names use letters, digits and dashes.');
 
-  // Sign in when the host has a passcode.
-  let cookieHeader = '';
-  const session = await (await fetchOk(base + '/api/session')).json();
+  // Any device can answer the search, so send nothing to one the user hasn't seen. The answer is remembered.
+  let known = !found || found.thisComputer || Object.hasOwn(signIns.all, base);
+  const confirmHost = async (what) => {
+    if (known) return;
+    const hint = `Give its address instead of the room name: ${base}/${room}`;
+    if (!process.stdin.isTTY) throw new Error(`Not sending the ${what} to a computer found by searching. ${hint}`);
+    const a = await askLine(`  Send the ${what} to ${new URL(base).host}? [y/N] `);
+    if (!/^y(es)?$/i.test(a.trim())) throw new Error('Stopped. ' + hint);
+    known = true;
+    signIns.save(base, '');
+  };
+  if (sending) await confirmHost(sending);
+
+  const headers = {};
+  const key = opt.key || process.env.LOCALSHARE_KEY;
+  if (key) { await confirmHost('key'); headers.Authorization = 'Bearer ' + key; }
+  else if (signIns.all[base]) headers.Cookie = signIns.all[base];
+  const session = await (await fetchOk(base + '/api/session', { headers })).json();
+  if (session.locked && key) throw new Error('That key does not work. It may have been reset.');
   if (session.locked) {
-    // Any device can answer the search, so don't hand the passcode to one the user hasn't seen.
-    if (passcode === undefined) passcode = await askLine(`  Passcode for ${new URL(base).host}: `);
-    else if (found && !found.thisComputer) {
-      const hint = `Give its address instead of the room name:  pull ${base}/${room} …`;
-      if (!process.stdin.isTTY) throw new Error('Not sending the passcode to a computer found by searching. ' + hint);
-      const a = await askLine(`  Send the passcode to ${new URL(base).host}? [y/N] `);
-      if (!/^y(es)?$/i.test(a.trim())) throw new Error('Stopped. ' + hint);
-    }
+    let passcode = opt.passcode;
+    if (passcode !== undefined) await confirmHost('passcode');
+    else if (process.stdin.isTTY) passcode = await askLine(`  Passcode for ${new URL(base).host}: `);
+    else throw new Error('This LocalShare has a passcode. Run any LocalShare command here once by hand to sign in, or give --key (from the Agent button).');
     const r = await fetch(base + '/api/login', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passcode }),
     });
     const body = await r.json().catch(() => ({}));
     if (r.status === 429) throw new Error(`Too many wrong passcodes. Try again in ${body.wait} seconds.`);
     if (!r.ok) throw new Error('Wrong passcode.');
-    cookieHeader = r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+    headers.Cookie = r.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+    if (headers.Cookie) signIns.save(base, headers.Cookie);
   }
-  const get = (p) => fetchOk(base + p, { headers: { Cookie: cookieHeader } });
+  const call = (p, o = {}) => fetchOk(base + p, { ...o, headers: { ...o.headers, ...headers } });
+  return {
+    base, room, get: (p) => call(p),
+    post: async (p, body, h) => (await call(p, { method: 'POST', body, headers: h, duplex: 'half' })).json(),
+  };
+}
+
+// What other people wrote can hold codes that take over a terminal.
+function plain(s) { return String(s).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ''); }
+
+// "30m", "2h", "7d" or plain minutes, as minutes.
+function minutes(v) {
+  if (v === undefined) return '';
+  const m = /^(\d+(?:\.\d+)?)\s*(m|h|d)?$/i.exec(v.trim());
+  const n = m && Number(m[1]) * { m: 1, h: 60, d: 1440 }[(m[2] || 'm').toLowerCase()];
+  if (!n || n > 43200) throw new Error('--delete-after takes a time such as 30m, 2h or 7d, up to 30d.');
+  return String(n);
+}
+
+function myName(opt) { return opt.name || os.hostname(); }
+
+async function uploadFile(ls, file, name, from, after) {
+  const q = new URLSearchParams({ room: ls.room, from, filename: name, ...(after ? { delete_after: after } : {}) });
+  return ls.post('/api/upload?' + q, fs.createReadStream(file), { 'Content-Length': String(fs.statSync(file).size) });
+}
+
+async function stdinText() {
+  const chunks = [];
+  for await (const c of process.stdin) chunks.push(c);
+  const b = Buffer.concat(chunks);
+  if (b[0] === 0xff && b[1] === 0xfe) return b.toString('utf16le', 2); // a file saved by PowerShell's ">"
+  return b.toString('utf8').replace(/^\ufeff/, '');
+}
+
+async function runSend(args) {
+  const usage = [
+    'Usage:  send <room> <file or folder> [more files] [--delete-after 2h] [--name NAME]',
+    '        send <room> --text "a message"',
+    '        npm test | LocalShare send <room>',
+    '',
+    '  <room> is a name, or an address such as http://192.168.0.210:8971/work',
+  ].join('\n  ');
+  const { pos: [where, ...paths], opt } = readArgs(args, { ...signInFlags(), text: 'text', name: 'text', 'delete-after': 'text' }, usage);
+  if (!where || (!paths.length && opt.text === undefined && process.stdin.isTTY)) throw new Error(usage);
+  for (const p of paths) if (!fs.existsSync(p)) throw new Error(`No such file: ${p}\n  To send a message, use --text "…" or pipe it in.`);
+  const after = minutes(opt['delete-after']), from = myName(opt);
+  const text = paths.length ? null : (opt.text ?? await stdinText());
+  if (text !== null && !text.trim()) throw new Error('Nothing to send.');
+
+  const ls = await connectTo(where, opt, text !== null ? 'message' : 'files');
+  if (text !== null) {
+    await ls.post('/api/message', JSON.stringify({ room: ls.room, from, text: text.trimEnd(), delete_after: after }), { 'Content-Type': 'application/json' });
+    console.log(`\n  Sent ${text.trimEnd().length.toLocaleString()} characters to /${ls.room}\n`);
+    return;
+  }
+  for (const p of paths) {
+    const name = path.basename(path.resolve(p));
+    if (!fs.statSync(p).isDirectory()) {
+      const got = await uploadFile(ls, p, name, from, after);
+      console.log(`\n  Sent ${plain(got.name)} to /${ls.room}`);
+      continue;
+    }
+    const files = filesToSend(p);
+    if (!files.length) throw new Error(`Nothing to send in ${name}.`);
+    const asJson = { 'Content-Type': 'application/json' };
+    const { folder } = await ls.post('/api/folder/start', JSON.stringify({ room: ls.room, name }), asJson);
+    const queue = files.slice();
+    await Promise.all([1, 2, 3, 4].map(async () => {
+      while (queue.length) {
+        const f = queue.shift(), full = path.join(p, f);
+        await ls.post('/api/upload', fs.createReadStream(full), {
+          'Content-Length': String(fs.statSync(full).size), 'X-Room': ls.room, 'X-Folder': encodeURIComponent(folder), 'X-Path': encodeURIComponent(f),
+        });
+      }
+    }));
+    await ls.post('/api/folder/done', JSON.stringify({ room: ls.room, folder, from, delete_after: after }), asJson);
+    console.log(`\n  Sent folder ${plain(folder)} (${files.length} files) to /${ls.room}`);
+  }
+  console.log('');
+}
+
+// The files of a folder, without what .gitignore lists, or without dependency folders outside git.
+function filesToSend(dir) {
+  const isFile = (f) => { try { return fs.lstatSync(path.join(dir, f)).isFile(); } catch { return false; } };
+  try {
+    const files = git(dir, ['ls-files', '-z', '--cached', '--others', '--exclude-standard']).split('\0').filter((f) => f && isFile(f));
+    if (files.length) return files; // none: a folder git ignores, such as dist, sent on purpose
+  } catch { /* not a git project */ }
+  const junk = new Set(['node_modules', '.git', '.svn', '.hg', '__pycache__', '.venv', 'venv', '.next', '.nuxt', '.turbo', '.cache', '.gradle', '.vs']);
+  const out = [];
+  (function add(rel) {
+    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+      if (e.isDirectory()) { if (!junk.has(e.name.toLowerCase())) add(rel + e.name + '/'); } else if (e.isFile()) out.push(rel + e.name);
+    }
+  })('');
+  return out;
+}
+
+function freeName(dir, name) {
+  const { name: base, ext } = path.parse(name);
+  let n = name;
+  for (let i = 1; fs.existsSync(path.join(dir, n)); i++) n = `${base} (${i})${ext}`;
+  return path.join(dir, n);
+}
+
+async function save(res, file, flags = 'wx') {
+  await require('node:stream/promises').pipeline(require('node:stream').Readable.fromWeb(res.body), fs.createWriteStream(file, { flags }));
+}
+
+async function runLatest(args) {
+  const usage = [
+    'Usage:  latest <room> [folder to save in]',
+    '',
+    '  Prints the newest message in the room, or saves the newest file.',
+  ].join('\n  ');
+  const { pos: [where, into = '.'], opt } = readArgs(args, signInFlags(), usage);
+  if (!where) throw new Error(usage);
+  const ls = await connectTo(where, opt);
+  const { events } = await (await ls.get('/api/history?room=' + ls.room)).json();
+  const ev = events[events.length - 1];
+  if (!ev) throw new Error(`Nothing in /${ls.room} yet.`);
+  if (ev.type === 'msg') {
+    process.stdout.write((process.stdout.isTTY ? plain(ev.text) : ev.text) + '\n');
+    return;
+  }
+  if (!fs.existsSync(into)) fs.mkdirSync(into, { recursive: true });
+  const to = freeName(into, sanitizeFilename(ev.name) + (ev.type === 'folder' ? '.zip' : ''));
+  await save(await ls.get(`/files/${ls.room}/${encodeURIComponent(ev.name)}`), to);
+  console.log(`\n  Saved ${plain(to)} (from ${plain(ev.from)})\n`);
+}
+
+// ---------- handing work over ----------
+// Runs git here. `index`: use this index file instead of the project's. Hooks are off: this is
+// about someone else's work, and a hook could run it. `git.noHooks` is a real folder inside .git,
+// because Git LFS writes its own hooks into whatever is named there.
+function git(cwd, args, opts = {}) {
+  const { index, input } = opts;
+  const r = require('node:child_process').spawnSync('git', [...(git.noHooks ? ['-c', 'core.hooksPath=' + git.noHooks] : []), ...args], {
+    cwd, input, encoding: 'utf8', maxBuffer: 1 << 30, windowsHide: true,
+    env: { ...process.env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', ...(index ? { GIT_INDEX_FILE: index } : {}) },
+  });
+  if (r.error) throw new Error(r.error.code === 'ENOENT' ? 'git is not installed here.' : r.error.message);
+  if (r.status !== 0) throw new Error('git ' + args[0] + ': ' + String(r.stderr).trim());
+  return r.stdout;
+}
+function gitLine(cwd, args) { try { return git(cwd, args).trim(); } catch { return ''; } }
+
+function gitProject() {
+  const root = gitLine('.', ['rev-parse', '--show-toplevel']);
+  if (!root) throw new Error('This folder is not in a git project.');
+  // host/path only: the address can hold a user name, a password or a token
+  const remote = gitLine(root, ['remote', 'get-url', 'origin'])
+    .replace(/^[a-z+]+:\/\//i, '').replace(/^.*@/, '').replace(/[?#].*$/, '').replace(/^([^/:]{2,}):(?!\d)/, '$1/').replace(/\.git\/?$/, '');
+  const scratch = path.join(path.resolve(root, gitLine(root, ['rev-parse', '--git-dir'])), 'localshare'); // never committed
+  git.noHooks = path.join(scratch, 'no-hooks');
+  fs.rmSync(git.noHooks, { recursive: true, force: true });
+  fs.mkdirSync(git.noHooks, { recursive: true });
+  return { root, remote, name: path.basename(root), scratch };
+}
+
+// Files that usually hold secrets. They stay behind, and the sender is told.
+function secretFile(f) {
+  const n = f.slice(f.lastIndexOf('/') + 1).toLowerCase();
+  if (/\.pub$|[._-](example|sample|template|dist)(\.|$)/.test(n)) return false;
+  return /^\.env(rc$|[._-]|$)|\.env$/.test(n)
+    || /\.(pem|key|p8|p12|pfx|jks|keystore|kdbx|ppk|tfvars|tfstate(\.backup)?)$/.test(n)
+    || /^(id_(rsa|dsa|ecdsa|ed25519).*|\.netrc|_netrc|\.npmrc|\.pypirc|\.pgpass|\.htpasswd|\.git-credentials|\.dev\.vars.*|credentials(\.json)?|secrets?\.(json|ya?ml|toml|ini|txt)|client_secret.*\.json|service[-_]?account.*\.json)$/.test(n);
+}
+
+// Things shaped like keys. Adapted from gitleaks (https://github.com/gitleaks/gitleaks),
+// MIT License, Copyright (c) 2019 Zachary Rice: permission is granted, free of charge, to any
+// person to deal in the software without restriction, provided this notice is kept. It comes
+// without warranty of any kind.
+function secretIn(line) {
+  const kinds = [
+    ['a private key', /-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY/i],
+    ['an AWS key', /\b(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}\b/],
+    ['a GitHub token', /\b(?:gh[pousr]_[0-9a-zA-Z]{36}|github_pat_\w{82})/],
+    ['a GitLab token', /\bglpat-[\w-]{20}/],
+    ['an Anthropic key', /\bsk-ant-[\w-]{20,}/],
+    ['an OpenAI key', /\bsk-(?:(?:proj|svcacct|admin)-[\w-]{40,}|[a-zA-Z0-9]{20}T3BlbkFJ[a-zA-Z0-9]{20})/],
+    ['a Google key', /\bAIza[\w-]{35}/],
+    ['a Stripe key', /\b(?:sk|rk)_(?:test|live|prod)_[a-zA-Z0-9]{10,99}\b|\bwhsec_[a-zA-Z0-9]{24,}/],
+    ['a Slack token', /\bxox[abpers]-[\w-]{10,}/],
+    ['an npm token', /\bnpm_[a-z0-9]{36}\b/i],
+    ['a SendGrid key', /\bSG\.[\w=.-]{66}/],
+    ['a LocalShare key', /\bls_[0-9a-f]{40}/],
+    ['a password in an address', /\b[a-z][a-z0-9+.-]{2,20}:\/\/[^\s:/@'"]+:(?![$<{*%[])[^\s@/'"]{4,}@[\w.-]+/i],
+    ['a password or key', /(?:passw(?:or)?d|secret|api[_-]?key|access[_-]?key|auth[_-]?token|private[_-]?key)["'\]]{0,2}\s*[:=]\s*["'](?=[^"']*[0-9])(?=[^"']*[a-z])[^\s"'${}<>()]{12,}["']/i],
+    ['a password or key', /^[+\- ]?\s*(?:export\s+)?[A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY)[A-Z0-9_]*=(?!process\.|import\.|your|change|xxx)[^\s"'$<>{}()%;,]{8,}\s*$/],
+  ];
+  const hit = kinds.find(([, re]) => re.test(line));
+  return hit ? hit[0] : null;
+}
+
+async function runHandoff(args) {
+  const usage = [
+    'Usage:  handoff <room> "what is done, what is next, how to test" [--skip FILE] [--delete-after 2d]',
+    '',
+    '  Sends your uncommitted work to the room. On the other computer, run:  take <room>',
+    '  --skip FILE    leave a file out (use it again for more)',
+    '  --not-secret   send even though something looks like a key',
+  ].join('\n  ');
+  const { pos: [where, brief], opt } = readArgs(args, { ...signInFlags(), skip: 'list', 'not-secret': '', name: 'text', 'delete-after': 'text' }, usage);
+  if (!where || !brief || !brief.trim()) throw new Error(usage);
+  const after = minutes(opt['delete-after']);
+  const p = gitProject();
+  const head = gitLine(p.root, ['rev-parse', '--verify', 'HEAD']);
+  if (!head) throw new Error('This project has no commits yet. Send the folder instead.');
+
+  // Start from the newest commit the remote has, so commits not pushed yet travel too.
+  let base = '';
+  const upstream = gitLine(p.root, ['rev-parse', '--symbolic-full-name', '@{upstream}']);
+  for (const up of [upstream, 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master']) {
+    if (up.startsWith('refs/remotes/')) base ||= gitLine(p.root, ['merge-base', 'HEAD', up]);
+  }
+  const pushed = !!base;
+  base ||= head;
+
+  const list = (a, o) => git(p.root, a, o).split('\0').filter(Boolean);
+  const state = new Map(list(['ls-files', '-v', '-z']).map((l) => [l.slice(2), l[0]]));
+  if ([...state.values()].some((s) => /m/i.test(s))) throw new Error('Finish the merge first: some files still have conflicts.');
+  const staged = new Map(list(['ls-files', '--stage', '-z']).map((l) => { const t = l.indexOf('\t'); return [l.slice(t + 1), l.slice(0, t)]; }));
+  const others = list(['ls-files', '--others', '--exclude-standard', '-z']);
+  const untracked = new Set(others.filter((f) => !f.endsWith('/')));
+  const changed = [...new Set([...list(['diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base]), ...untracked])];
+  const skip = new Set((opt.skip || []).map((f) => path.relative(p.root, path.resolve(f)).replace(/\\/g, '/')));
+  for (const f of skip) if (!changed.includes(f)) throw new Error(`--skip ${f}: that file has no changes.`);
+  const left = changed.filter((f) => secretFile(f) || skip.has(f));
+  const notes = others.filter((f) => f.endsWith('/')).map((f) => `${f} is a git project of its own, so it is not included.`);
+
+  // Where each file comes from. Only files git shows as part of the project are read from the
+  // disk. One that is no longer tracked but still there, such as a config with a password in it,
+  // counts as deleted, and one git was told to ignore changes in is sent as it was committed.
+  const isSub = (f) => (staged.get(f) || '').startsWith('160000');
+  const gone = [], asStaged = [], fromDisk = [];
+  for (const f of changed) {
+    if (left.includes(f)) continue;
+    if (!state.has(f) && !untracked.has(f)) gone.push(f);
+    else if (/[Sa-z]/.test(state.get(f) || '') || (isSub(f) && !fs.existsSync(path.join(p.root, f, '.git')))) asStaged.push(f);
+    else fromDisk.push(f);
+    if (isSub(f)) notes.push(`${f} is a submodule: only its commit is included. Push it, and hand over changes inside it separately.`);
+  }
+
+  // Build the patch in an index of its own. What the user has staged stays as it is.
+  const index = path.join(p.scratch, 'index-' + process.pid), body = path.join(p.scratch, 'body-' + process.pid);
+  let files, patch;
+  try {
+    git(p.root, ['read-tree', base], { index });
+    git(p.root, ['update-index', '--replace', '-z', '--index-info'], {
+      index, input: [...gone.map((f) => `0 ${'0'.repeat(base.length)}\t${f}\0`), ...asStaged.map((f) => `${staged.get(f)}\t${f}\0`)].join(''),
+    });
+    git(p.root, ['update-index', '--add', '--remove', '--replace', '-z', '--stdin'], { index, input: fromDisk.map((f) => f + '\0').join('') });
+    files = list(['diff', '--cached', '--name-only', '--no-renames', '-z', base], { index });
+    if (!files.length) throw new Error('Nothing to hand over: no changes since ' + base.slice(0, 7) + (left.length ? `, apart from ${left.join(', ')}` : '') + '.');
+    const attr = list(['check-attr', '-z', '--stdin', 'filter'], { input: files.map((f) => f + '\0').join('') });
+    const lfs = attr.filter((v, i) => i % 3 === 0 && attr[i + 2] === 'lfs' && files.includes(v) && !gone.includes(v));
+    if (lfs.length) throw new Error(`Git LFS keeps ${lfs.join(', ')} outside the project, so a handoff can't carry it. Leave it out with --skip, and send it with the send command.`);
+    git(p.root, ['diff', '--cached', '--binary', '--full-index', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv',
+      '--unified=3', '--submodule=short', '--src-prefix=a/', '--dst-prefix=b/', '--output=' + body, base], { index });
+    patch = fs.readFileSync(body);
+  } finally { fs.rmSync(index, { force: true }); fs.rmSync(body, { force: true }); }
+  if (patch.length > 2 ** 28) throw new Error('That is more than 256 MB of changes. Leave big files out with --skip, and send them with the send command.');
+
+  const branch = gitLine(p.root, ['symbolic-ref', '--short', '-q', 'HEAD']) || '(none)';
+  const commits = gitLine(p.root, ['log', '--format=%s', `${base}..HEAD`]).split('\n').filter(Boolean);
+  const header = ['LocalShare handoff 1', 'project: ' + p.name, 'remote: ' + p.remote, 'branch: ' + branch, 'base: ' + base,
+    ...(left.length ? ['left out: ' + left.join(', ')] : []), ...commits.map((c) => 'commit not pushed: ' + c), '', ...brief.trim().split(/\r?\n/)];
+
+  if (!opt['not-secret']) {
+    const found = new Map();
+    const check = (file, line) => { if (!found.has(file)) { const s = secretIn(line); if (s) found.set(file, s); } };
+    for (const line of header) check('the brief or a commit message', line);
+    let file = '';
+    for (const line of patch.toString('utf8').split('\n')) {
+      const m = /^(?:\+\+\+ "?b|--- "?a)\/(.*?)"?\s*$/.exec(line);
+      if (m) file = m[1]; else check(file, line);
+    }
+    // Binary files, and text saved as UTF-16, are packed in the patch: look at the files themselves.
+    for (const f of fromDisk) {
+      const full = path.join(p.root, f);
+      if (!files.includes(f) || !fs.lstatSync(full, { throwIfNoEntry: false })?.isFile()) continue;
+      const data = fs.readFileSync(full);
+      if (data.includes(0)) for (const line of data.toString('latin1').replace(/\0/g, '').split(/[\r\n]+/)) check(f, line);
+    }
+    if (found.size) {
+      throw new Error(['Not sent. This looks secret:', ...[...found].map(([f, s]) => `  ${f}: ${s}`), '',
+        'Take it out, or leave the file behind with --skip FILE. If it is not a secret, add --not-secret.'].join('\n  '));
+    }
+  }
+
+  const two = (n) => String(n).padStart(2, '0'), d = new Date();
+  const stamp = two(d.getMonth() + 1) + two(d.getDate()) + '-' + two(d.getHours()) + two(d.getMinutes()) + '-' + crypto.randomBytes(3).toString('hex');
+  const name = `handoff-${p.name.replace(/[^\w.-]+/g, '-').slice(0, 60)}-${base.slice(0, 7)}-${stamp}.patch`;
+  const out = path.join(p.scratch, name);
+  if (!pushed) notes.push(`Commit ${base.slice(0, 7)} is not on a remote. Push it, or the other computer can't use this.`);
+  try {
+    fs.writeFileSync(out, Buffer.concat([Buffer.from(header.map((l) => ('# ' + l).trimEnd()).join('\n') + '\n\n'), patch]));
+    const ls = await connectTo(where, opt, 'work');
+    const from = myName(opt);
+    await uploadFile(ls, out, name, from, after);
+    await ls.post('/api/message', JSON.stringify({
+      room: ls.room, from, delete_after: after,
+      text: `Handoff of ${p.name}, branch ${branch}, from commit ${base.slice(0, 7)} (${files.length} ${files.length === 1 ? 'file' : 'files'})\n\n${brief.trim()}\n\nTo take it, run in the project:  LocalShare take ${ls.room} ${name}`,
+    }), { 'Content-Type': 'application/json' });
+    console.log(`\n  Handed over to /${ls.room} as ${name}\n`);
+    for (const f of files.slice(0, 30)) console.log('    ' + plain(f));
+    if (files.length > 30) console.log(`    and ${files.length - 30} more`);
+    if (left.length) console.log(plain(`\n  Left out: ${left.join(', ')}`));
+    for (const n of notes) console.log('\n  ' + plain(n));
+    console.log('');
+  } finally { fs.rmSync(out, { force: true }); }
+}
+
+// Files that can run code by themselves, or steer an agent.
+function runsItself(f) {
+  return /(^|\/)(package\.json|\.npmrc|\.yarnrc(\.yml)?|pnpm-workspace\.yaml|\.pnpmfile\.c?js|binding\.gyp|(gnu)?makefile|.*\.mk|dockerfile.*|.*compose.*\.ya?ml|\.envrc|\.gitattributes|\.gitmodules|\.lfsconfig|\.pre-commit-config\.yaml|\.?lefthook(-local)?\.(ya?ml|toml|json)|\.lintstagedrc.*|pyproject\.toml|setup\.(py|cfg)|conftest\.py|build\.rs|.*\.gradle(\.kts)?|.*\.(csproj|props|targets)|claude(\.local)?\.md|agents(\.override)?\.md|gemini\.md|\.(cursor|windsurf|cline)rules|\.mcp\.json|.*\.(ps1|psm1|bat|cmd|sh|exe|dll|vbs)|[^/]*\.config\.[cm]?[jt]s)$|(^|\/)(\.husky|\.githooks|\.github|\.gitlab-ci\.yml|\.circleci|\.vscode|\.idea|\.devcontainer|\.cargo|\.claude|\.cursor|\.codex|\.windsurf|\.clinerules)(\/|$)/i.test(f);
+}
+
+async function runTake(args) {
+  const usage = [
+    'Usage:  take <room> [handoff file]',
+    '',
+    '  Shows work handed over in the room, and applies it to this project after you agree.',
+    '  --apply CODE   apply without asking: the code is shown the first time',
+  ].join('\n  ');
+  const { pos: [where, wanted], opt } = readArgs(args, { ...signInFlags(), apply: 'text' }, usage);
+  if (!where) throw new Error(usage);
+  const p = gitProject();
+  const ls = await connectTo(where, opt);
+  // Strict names only: the name goes into the command printed below.
+  const all = (await (await ls.get('/api/files?room=' + ls.room)).json()).filter((f) => !f.folder && /^handoff-[\w.-]+\.patch$/i.test(f.name));
+  const pick = wanted ? all.find((f) => f.name === wanted) : all[0];
+  if (!pick) throw new Error(wanted ? `No ${wanted} in /${ls.room}.` : `No work has been handed over in /${ls.room}.`);
+
+  // Everything below uses these bytes, so what is applied is what was shown. The file is for reading.
+  const data = Buffer.from(await (await ls.get(`/files/${ls.room}/${encodeURIComponent(pick.name)}`)).arrayBuffer());
+  const file = path.join(p.scratch, sanitizeFilename(pick.name));
+  fs.writeFileSync(file, data);
+  const code = crypto.createHash('sha256').update(data).digest('hex');
+  const head = [];
+  for (const line of data.toString('utf8', 0, 200000).split('\n')) { if (!line.startsWith('#')) break; head.push(line.slice(1).trim()); }
+  const field = (k) => (head.find((l) => l.startsWith(k + ': ')) || '').slice(k.length + 2);
+  const base = field('base');
+  if (head[0] !== 'LocalShare handoff 1' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(base)) throw new Error(`${pick.name} was not made by "handoff". It is saved as ${file}`);
+
+  const has = () => gitLine(p.root, ['cat-file', '-t', base]) === 'commit';
+  if (!has()) gitLine(p.root, ['fetch', '--quiet']);
+  if (!has()) throw new Error(`This project doesn't have commit ${base.slice(0, 7)}, which the work starts from. Is this the right project (${field('project')})? If so, push that commit from the other computer.`);
+
+  // Try it on the commit it was made from, in an index of its own.
+  const index = path.join(p.scratch, 'index-' + process.pid);
+  let raw;
+  try {
+    git(p.root, ['read-tree', base], { index });
+    git(p.root, ['apply', '--cached', '--whitespace=nowarn', '-'], { index, input: data });
+    raw = git(p.root, ['diff', '--cached', '--raw', '--no-renames', '-z', base], { index }).split('\0');
+  } finally { fs.rmSync(index, { force: true }); }
+  const files = [];
+  for (let i = 0; i + 1 < raw.length; i += 2) { const [, mode, , , kind] = raw[i].split(' '); files.push({ mode, kind: kind[0], name: raw[i + 1] }); }
+  let ignored = [];
+  try { ignored = git(p.root, ['check-ignore', '-z', '--stdin'], { input: files.map((f) => f.name + '\0').join('') }).split('\0'); } catch { /* none */ }
+
+  // A folder here can be a link to another place, as pnpm makes in node_modules.
+  for (const f of files) {
+    const parts = f.name.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      const dir = parts.slice(0, i).join('/');
+      if (fs.lstatSync(path.join(p.root, dir), { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`Not safe to apply: ${f.name} would be written through the link ${dir}, outside this project.`);
+    }
+  }
+
+  const now = gitLine(p.root, ['rev-parse', 'HEAD']), onBranch = gitLine(p.root, ['symbolic-ref', '--short', '-q', 'HEAD']);
+  let branch = null;
+  if (now !== base) {
+    branch = `handoff-${base.slice(0, 7)}-${code.slice(0, 4)}`;
+    for (let i = 2; gitLine(p.root, ['rev-parse', '--verify', '-q', 'refs/heads/' + branch]); i++) branch = `handoff-${base.slice(0, 7)}-${code.slice(0, 4)}-${i}`;
+  }
+  let older = true;
+  try { git(p.root, ['merge-base', '--is-ancestor', base, 'HEAD']); } catch { older = false; }
+
+  // What stands in the way now, or null.
+  const blocked = () => {
+    if (git(p.root, ['status', '--porcelain']).trim()) return 'This project has changes of its own. Commit or stash them first.';
+    const tracked = new Set(git(p.root, ['ls-files', '-z']).split('\0'));
+    const there = files.find((f) => f.kind === 'A' && !tracked.has(f.name) && fs.lstatSync(path.join(p.root, f.name), { throwIfNoEntry: false }));
+    return there ? `${there.name} is already here, and git ignores it. Move it away first.` : null;
+  };
+  const note = (f) => (f.mode === '120000' ? '   <- a link to another file or folder, look closely'
+    : f.mode === '160000' ? '   <- a submodule: another project, at a commit they chose'
+      : ignored.includes(f.name) ? '   <- git ignores this here, so git status will not show it'
+        : f.mode === '100755' || runsItself(f.name) ? '   <- can run code or steer an agent, look closely' : '');
+  const show = () => {
+    console.log(`\n  ${pick.name}\n`);
+    for (const l of head.slice(1)) console.log('    ' + plain(l));
+    console.log(`\n  ${files.length} ${files.length === 1 ? 'file' : 'files'}:`);
+    for (const f of files) console.log(`    ${{ A: 'new     ', D: 'deleted ' }[f.kind] || 'changed '} ${plain(f.name).replace(/\n/g, ' ')}${note(f)}`);
+    if (field('remote') && p.remote && field('remote').toLowerCase() !== p.remote.toLowerCase()) console.log(`\n  Careful: it comes from ${plain(field('remote'))}, and this is ${p.remote}.`);
+    console.log(`\n  All the changes are in ${file}`);
+    if (branch) console.log(`  You are on another commit, so it goes on a new branch, ${branch}, from ${base.slice(0, 7)}.`);
+    if (!older) console.log(`  Careful: ${base.slice(0, 7)} is not in the history of what you have now, so other files change too.`);
+  };
+  if (opt.apply === undefined) {
+    show();
+    const why = blocked();
+    if (why) { console.log('\n  ' + plain(why) + '\n'); return; }
+    if (!process.stdin.isTTY) { console.log(`\n  To apply it:  take ${where} ${pick.name} --apply ${code}\n`); return; }
+    if (!/^y(es)?$/i.test((await askLine('\n  Apply it? [y/N] ')).trim())) { console.log('\n  Nothing was changed.\n'); return; }
+  } else if (opt.apply !== code) throw new Error('That is not the code for this file. Run take without --apply to see what is in it.');
+  const why = blocked();
+  if (why) throw new Error(why);
+
+  if (branch) git(p.root, ['switch', '--quiet', '-c', branch, base]);
+  try {
+    git(p.root, ['apply', '--index', '--whitespace=nowarn', '-'], { input: data });
+    git(p.root, ['reset', '--quiet']);
+  } catch (e) {
+    // The project was clean, and none of the new files were here, so this only undoes our own work.
+    git(p.root, ['reset', '--quiet', '--hard']);
+    for (const f of files) if (f.kind === 'A') fs.rmSync(path.join(p.root, f.name), { force: true });
+    if (branch) { git(p.root, ['switch', '--quiet', ...(onBranch ? [onBranch] : ['--detach', now])]); git(p.root, ['branch', '--quiet', '-D', branch]); }
+    throw new Error('It could not be applied, and everything is as it was. ' + e.message);
+  }
+  fs.rmSync(file, { force: true });
+  console.log(`\n  Applied ${files.length} ${files.length === 1 ? 'file' : 'files'}${branch ? ' on the new branch ' + branch : ''}. Nothing is committed.\n`);
+}
+
+// ---------- pull: copy a shared folder onto this computer ----------
+// node server.js pull <room | http://host:port/room> <folder> [destination] [--passcode X]
+// Downloads every file of the newest folder called <folder> (or "<folder> (2)" etc.) in
+// that room. Files whose size and time match the last pull are skipped; changed ones
+// are replaced. Nothing else in the destination is touched or deleted.
+async function runPull(args) {
+  const usage = [
+    'Usage:  pull <room> <folder> [destination]',
+    '        pull http://192.168.0.210:8971/<room> <folder> [destination]',
+    '',
+    '  e.g.  LocalShare pull work my-project D:\\code\\my-project',
+  ].join('\n  ');
+  const { pos: [where, folderName, destArg], opt } = readArgs(args, signInFlags(), usage);
+  if (!where || !folderName) throw new Error(usage);
+  const { base, room, get } = await connectTo(where, opt);
+  const dest = path.resolve(destArg || folderName);
 
   // The newest folder with that name: re-sending "my-project" makes "my-project (1)", "(2)"…
   const entries = await (await get('/api/files?room=' + encodeURIComponent(room))).json();
@@ -1509,8 +2262,11 @@ async function runPull(args) {
     const names = entries.filter((e) => e.folder).map((e) => e.name);
     throw new Error(`No folder called "${folderName}" in /${room}.` + (names.length ? ' Folders there: ' + names.join(', ') : ''));
   }
-  const files = await (await get('/api/files?room=' + encodeURIComponent(room) + '&folder=' + encodeURIComponent(pick.name))).json();
-  console.log(`\n  Pulling "${pick.name}" from ${base}/${room}`);
+  const all = await (await get('/api/files?room=' + encodeURIComponent(room) + '&folder=' + encodeURIComponent(pick.name))).json();
+  // Names LocalShare would not give out, such as .git, which can run commands.
+  const files = all.filter((f) => f.path.split('/').every((s) => s === sanitizeFilename(s)));
+  for (const f of all) if (!files.includes(f)) console.log('  left out ' + plain(f.path));
+  console.log(`\n  Pulling "${plain(pick.name)}" from ${base}/${room}`);
   console.log(`  into ${dest}\n`);
 
   let added = 0, updated = 0, same_ = 0, failed = 0, bytes = 0;
@@ -1538,10 +2294,10 @@ async function runPull(args) {
       await fs.promises.rename(tmp, target);
       await fs.promises.utimes(target, new Date(), new Date(f.mtime)); // so the next pull can skip it
       if (st) updated++; else added++;
-      console.log((st ? '  updated  ' : '  new      ') + f.path);
+      console.log((st ? '  updated  ' : '  new      ') + plain(f.path));
     } catch (e) {
       failed++;
-      console.log('  FAILED   ' + f.path + ' (' + e.message + ')');
+      console.log('  FAILED   ' + plain(f.path) + ' (' + e.message + ')');
     }
   }
   await Promise.all([1, 2, 3, 4].map(async () => { while (queue.length) await one(queue.shift()); }));
@@ -1555,7 +2311,7 @@ async function fetchOk(url, opts) {
   let r;
   try { r = await fetch(url, opts); } catch { throw new Error('Could not reach LocalShare at ' + new URL(url).origin); }
   if (r.status === 401) throw new Error('The passcode was refused.');
-  if (!r.ok) throw new Error(`HTTP ${r.status} for ${new URL(url).pathname}`);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status} for ${new URL(url).pathname}`);
   return r;
 }
 
@@ -1572,7 +2328,8 @@ function askLine(q) {
 }
 
 // Broadcast "LOCALSHARE?" on every network and wait briefly for hosts to answer.
-function discoverHost() {
+// `known`: addresses signed in to before. One that answers now is picked without asking.
+function discoverHost(known = []) {
   return new Promise((resolve, reject) => {
     const sock = require('node:dgram').createSocket('udp4');
     const found = new Map(); // "ip:port" -> hostname
@@ -1610,14 +2367,15 @@ function discoverHost() {
           else if (!mine || mine.startsWith('127.')) mine = addr;
         }
         if (mine) hosts.set(mine, os.hostname());
-        if (hosts.size === 1) {
-          const [[addr, name]] = hosts;
-          console.log(`\n  Found LocalShare on ${name} (${addr})`);
+        const before = [...hosts].filter(([addr]) => known.includes('http://' + addr));
+        if (hosts.size === 1 || before.length === 1) {
+          const [addr, name] = before.length === 1 ? before[0] : [...hosts][0];
+          console.error(`\n  Found LocalShare on ${plain(name)} (${addr})`);
           return resolve({ base: 'http://' + addr, thisComputer: addr === mine });
         }
-        if (!hosts.size) return reject(new Error('Could not find LocalShare on the network. Give its address instead, e.g.\n  pull http://192.168.0.210:8080/<room> <folder>'));
+        if (!hosts.size) return reject(new Error('Could not find LocalShare on the network. Give its address instead, e.g.\n  http://192.168.0.210:8971/<room>'));
         reject(new Error('Found more than one LocalShare. Give the address of the one you want:\n'
-          + [...hosts].map(([a, n]) => `    http://${a}  (${n})`).join('\n')));
+          + [...hosts].map(([a, n]) => `    http://${a}  (${plain(n)})`).join('\n')));
       }, 1200);
     });
   });
