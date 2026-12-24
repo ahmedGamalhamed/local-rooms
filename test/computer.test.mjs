@@ -258,6 +258,8 @@ test('Claude starts with no tools of its own, in an empty folder, and learns abo
   assert.equal(a.images, 1);
   await p.start([]);
   assert.doesNotMatch((await p.end()).before, /Use tabs here/); // told once
+  p.from = Math.max(...p.items.keys()); await p.act('say', { text: '/config' });
+  assert.deepEqual((await p.end()).results, []); // a message like any other, not a command for Claude Code
   assert.equal((await p.act('say', { text: 'x', images: ['bm90IGEgcGljdHVyZQ=='] })).status, 400);
   assert.equal((await p.act('settings', { model: '--x' })).status, 400);
 });

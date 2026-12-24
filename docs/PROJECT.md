@@ -103,6 +103,8 @@ Data lives beside `server.js` or the exe, in `LocalShare Files/`: a folder per r
 - Some MCP clients drop a tool call after 60 seconds, so waits over MCP stop at 50.
 - Claude Code reads a message that starts with `/` as a command and `@file` as a file of the host. So `briefing` always sends a
   text block first, and Claude starts in an empty folder.
+- A text block for Claude Code that starts with "/" is read as one of its own commands, even after another block. So what the
+  person wrote always follows "The person writes:" in the same block.
 - Claude Code's own shell sets `NoDefaultCurrentDirectoryInExePath`, which hides programs planted in a folder. The tests remove it.
 - `LOCALSHARE_CLAUDE` names the Claude Code to run, for tests. A `.mjs` file is run with Node.
 - Ports: 8971 by default, UDP 41780 for `pull` to find the host.

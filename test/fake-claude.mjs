@@ -1,5 +1,5 @@
 // Stands in for Claude Code in the tests: same input and output, but it does what the message says.
-// The last text of a message is JSON: { calls: [[tool, args], ...] }. It answers with the results.
+// What follows "The person writes:" is JSON: { calls: [[tool, args], ...] }. It answers with the results.
 import fs from 'node:fs';
 import readline from 'node:readline';
 
@@ -15,15 +15,17 @@ async function call(name, args) {
   return m.error ? 'RPC ' + m.error.message : (m.result.isError ? 'ERROR ' : '') + m.result.content.map((c) => c.text ?? c.type + ' ' + c.mimeType).join('');
 }
 async function turn(m) {
-  const texts = m.message.content.filter((c) => c.type === 'text').map((c) => c.text);
+  const all = m.message.content.filter((c) => c.type === 'text').at(-1).text, mark = 'The person writes:\n\n', i = all.lastIndexOf(mark);
+  const before = i < 0 ? '' : all.slice(0, i), wrote = i < 0 ? all : all.slice(i + mark.length);
   out({ type: 'system', subtype: 'init', session_id: session, tools: ['mcp__computer__read_file', ...(process.env.FAKE_EXTRA ? ['Bash'] : [])], mcp_servers: [{ name: 'computer', status: 'connected' }] });
   abort = new AbortController();
   let say;
-  const ask = JSON.parse(texts.at(-1));
   try {
+    if (all.startsWith('/')) throw new Error('read as a command'); // as the real one does
+    const ask = wrote.startsWith('{') ? JSON.parse(wrote) : {};
     const results = [];
     for (const [tool, args] of ask.calls || []) results.push(await call(tool, args));
-    say = JSON.stringify({ results, before: texts.slice(0, -1).join('\n'), args: ask.args ? process.argv.slice(2) : undefined, cwd: process.cwd(), images: m.message.content.filter((c) => c.type === 'image').length });
+    say = JSON.stringify({ results, before, args: ask.args ? process.argv.slice(2) : undefined, cwd: process.cwd(), images: m.message.content.filter((c) => c.type === 'image').length });
   } catch { out({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: session }); return; }
   out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: say.slice(0, 5) } } });
   out({ type: 'assistant', message: { content: [{ type: 'text', text: say }] } });

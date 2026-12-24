@@ -2345,13 +2345,12 @@ function sayToClaude(c, b, res) {
   const p = startClaude(c);
   clearTimeout(p.idle);
   record(c, { k: 'user', text, ...(images.length ? { images: images.length } : {}) });
-  // Text the person didn't write goes in a block of its own, first. That also keeps a message such
-  // as "/config" from being read as a command for Claude Code itself.
+  // What the person wrote comes after "The person writes:", in the same block. A block that starts with "/", such as
+  // "/config", would be read as a command for Claude Code itself.
   const news = briefing(c);
   p.child.stdin.write(JSON.stringify({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content: [
-    { type: 'text', text: news },
     ...images.map((d, i) => ({ type: 'image', source: { type: 'base64', media_type: types[i], data: d.toString('base64') } })),
-    { type: 'text', text: text.trim() || 'See the picture.' },
+    { type: 'text', text: news + '\n\n' + (text.trim() || 'See the picture.') },
   ] } }) + '\n');
   setBusy(c, true);
   json(res, 200, {});

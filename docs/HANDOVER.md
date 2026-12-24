@@ -10,9 +10,9 @@ Built in the local app. Design: [2026-12-24-claude-on-an-offline-computer-design
 - An independent security review took three rounds. It found 15 problems, then 7 in the fixes, then none of medium severity or more.
   All are fixed, and `test/computer.test.mjs` repeats most of the attacks.
 - All suites pass on the source, and `computer` and `web` on the built exe too.
-- **Still to do: a full run with real Claude Code.** So far a scripted stand-in did the work. Real Claude Code (2.1.302) starts with
-  our settings, but the account's usage limit stopped it before it answered. Try a question, an edit, a command and Stop, and check
-  that `usage.cache_read_input_tokens` is above zero from the second message on.
+- Tried with real Claude Code 2.1.302 (Haiku) on 2026-12-25, on one PC over its network address: it found and fixed a bug, ran
+  the tests, took a no, stopped at once, and went on after a restart of the host. It knew nothing of the host's own CLAUDE.md files.
+  Prompt caching works: from 71% of the input cached on the first message to 95% on the second.
 - Not yet tried between two real computers, or on a real Node 14 (the worker's code is only checked to parse there).
 - Left out on purpose: letting `npm install` there fetch packages through the host. It would open a way out of a computer that
   was cut off. Files come in through a room instead.
