@@ -53,24 +53,28 @@ Good to know:
 
 ## Move unfinished work to another computer
 
-For a project in git that is cloned on both computers. On the first one, in the project's folder:
+For a project in git that is cloned on both computers. Only one computer runs LocalShare. The other needs its page open, git, and the PowerShell that comes with Windows.
+
+1. On the computer with the work, open the room, click the paperclip, then **Unfinished work**. Write what is done and what is next, and click **Copy the line**.
+2. Paste it into PowerShell in the project's folder. The work appears in the room.
+3. On the computer that goes on with it, open the room and click **Take over** under the file. Paste that line into PowerShell in the project's folder there. It shows what would change and asks before it changes anything.
+
+The line works for an hour. It opens every room to that PowerShell window, so don't share it. On a Mac or Linux, ask an agent instead: "take over the work in the LocalShare room work". It does the same steps with plain git, but there the agent, not a program, checks for secrets.
+
+On the computer that runs LocalShare, these commands do the same:
 
 ```
 LocalShare.exe handoff work "Login form done. Next: error messages. Test with pnpm test"
-```
-
-On the second one, in the same project:
-
-```
 LocalShare.exe take work
 ```
 
-- `handoff` sends everything you haven't pushed: changed, new and deleted files, and commits the remote doesn't have yet. Your own files and what you have staged stay as they are.
-- **Secrets stay behind.** Files such as `.env` and `*.pem` are left out, and it tells you which. If something else in the changes looks like a key, nothing is sent. Leave that file out with `--skip FILE`, or add `--not-secret` if it isn't one. It can't recognize every secret, so check what you send.
+What happens either way:
+
+- It sends everything you haven't pushed: changed, new and deleted files, and commits the remote doesn't have yet. Your own files and what you have staged stay as they are.
+- **Secrets stay behind.** Files such as `.env` and `*.pem` are left out, and it tells you which. If something else in the changes looks like a key, nothing is sent. Leave that file out with `--skip FILE`, or add `--not-secret` if it isn't one (`-Skip FILE` and `-NotSecret` at the end of the pasted line). It can't recognize every secret, so check what you send.
 - Not included: Git LFS files, and changes inside submodules. It tells you when there are any.
-- `take` first shows the brief, the files, and which of them can run code by themselves. It changes nothing until you say yes, and never commits.
+- Taking over first shows the brief, the files, and which of them can run code by themselves. It changes nothing until you say yes, and never commits.
 - If the second computer is on another commit, the work goes on a new branch. If the work can't be applied, everything is put back as it was.
-- **On a computer without LocalShare,** ask an agent: "take over the work in the LocalShare room work". Its instructions have the same steps with plain git. There the agent, not a program, checks for secrets.
 
 ## Send and get things from a terminal
 
@@ -85,7 +89,7 @@ LocalShare.exe latest work
 
 The first time, it asks for the passcode, and whether the computer it found is the right one before it sends anything there. After that the computer stays signed in, until the passcode changes. Every command also works as `node server.js send …`, takes an address such as `http://192.168.0.210:8971/work` instead of the room name, and accepts an agent key in the `LOCALSHARE_KEY` environment variable, for scripts.
 
-**On a Windows computer without LocalShare:** open the room there or here, click **Agent**, and under **Or use it yourself, from a terminal** click **Copy for PowerShell**. Paste it into PowerShell, then:
+**On a Windows computer without LocalShare:** open the room there or here, click **Agent**, and under **Or use it yourself, from a terminal** click **Copy for PowerShell**. Paste that line into PowerShell. Until you close the window:
 
 ```powershell
 npm test | lsend work
@@ -93,7 +97,7 @@ lsend work report.pdf
 lget work
 ```
 
-What you paste contains the agent key, so treat it like a password.
+The line works for an hour. The PowerShell window you paste it into can then open every room, until you close it or reset the agent key.
 
 ## Delete things
 

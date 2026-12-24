@@ -5,7 +5,8 @@ How the project works. Where the work stands is in [HANDOVER.md](HANDOVER.md).
 ## What it is
 
 Chat rooms and file sharing between devices on one network. One PC hosts, everyone else joins in a browser, and AI
-agents join by MCP or plain web requests. For people who move work between computers, including locked-down ones.
+agents join by MCP or plain web requests. The other computers never need our program: what a page can't do itself, it
+gives as one line to paste into PowerShell. For people who move work between computers, including locked-down ones.
 **Local first:** the app in the repo root is the main product. `remote/` is a separate hosted version.
 
 ## Layout
@@ -16,6 +17,7 @@ agents join by MCP or plain web requests. For people who move work between compu
 | `index.html` | The whole page: styles, markup, script |
 | `test/agents.test.mjs` | Tests: agents, MCP, passcode, key, signed links |
 | `test/machines.test.mjs` | Tests: deleting, expiry, pictures over MCP, the commands, handoffs between two git clones, the PowerShell functions |
+| `test/web.test.mjs` | Tests: handing work over from the page, with only git and PowerShell on the other computer |
 | `test/start.mjs` | Starts a real server in `test/.tmp-*` for both |
 | `build.ps1`, `sea-config.json` | Build `dist/LocalShare.exe` (Node single executable). The exe is committed. |
 | `remote/` | Remote rooms: a Cloudflare Worker with a Durable Object per room. Shares no code or rooms with the app. |
@@ -50,6 +52,9 @@ Data lives beside `server.js` or the exe, in `LocalShare Files/`: a folder per r
   Ids are never reused: `r.last` is the highest one given out, kept as a `{"last": N}` line in the history file.
 - **Commands:** `COMMANDS` near the top of `server.js` runs one instead of the server. `connectTo` finds the host and signs in
   for all of them. Sign-in tokens are kept in `~/.localshare.json`, per address.
+- **Handoff from the page:** `/api/terminal-link` gives a one-hour signed address of `/api/terminal.txt`. The page copies
+  `irm '…' | iex; lhandoff ROOM 'brief'` (or `ltake ROOM FILE`). `handoffPowerShell` holds those two functions, for Windows
+  PowerShell 5.1. They follow `runHandoff` and `runTake` step by step and share their patterns, so change both together.
 - **Handoff:** `runHandoff` builds a patch in a git index of its own, from the newest commit the remote has. `secretFile` and
   `secretIn` decide what stays behind. `runTake` tries the patch in its own index, shows it, then applies the same bytes, with git hooks off. Agents without the
   program follow `HANDOFF_GUIDE`, which uses plain git commands: anything cleverer trips their permission prompts.
@@ -60,7 +65,7 @@ Data lives beside `server.js` or the exe, in `LocalShare Files/`: a folder per r
 
 - Keep `server.js` one file with no dependencies: the exe bundles one script, and `pull` relies on copying just that file.
 - New routes go under `/api/`, `/events` or `/files/`, which are behind the passcode. Anything else is not.
-- A file name comes from someone else. Never put one in a command we suggest; build paths with `sharedPath` or `sanitizeFilename`.
+- A file name comes from someone else. Never put one in a command we suggest (only `handoff-….patch` names, which must match a strict pattern); build paths with `sharedPath` or `sanitizeFilename`.
 - Never add a GET that changes something: any web page can trigger one.
 - A command runs before the rest of `server.js`, so it can only use functions and the constants above `COMMANDS`.
 - Nothing may add to or replace files in a folder once it is shared. Get the folder with `openFolder`, never by its name alone:

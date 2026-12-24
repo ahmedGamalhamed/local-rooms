@@ -307,9 +307,14 @@ footer{padding:10px 20px calc(14px + env(safe-area-inset-bottom));flex:none}
 .lockcard .field{flex:none;width:100%;height:46px;font-size:16px;text-align:center;background:var(--surface);border-color:var(--border)}
 .btn.wide{width:100%;height:46px;font-size:15px}
 .formerr{min-height:1.3em;font-size:13px;color:var(--bad)}
-dialog#secDlg,dialog#agentDlg{border:1px solid var(--border);border-radius:16px;padding:20px;width:min(380px,calc(100vw - 32px));background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
-dialog#secDlg::backdrop,dialog#agentDlg::backdrop{background:var(--scrim)}
-dialog#agentDlg{width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto}
+dialog#secDlg,dialog#agentDlg,dialog#workDlg{border:1px solid var(--border);border-radius:16px;padding:20px;width:min(380px,calc(100vw - 32px));background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+dialog#secDlg::backdrop,dialog#agentDlg::backdrop,dialog#workDlg::backdrop{background:var(--scrim)}
+dialog#agentDlg,dialog#workDlg{width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto}
+#workDlg ol{margin:16px 0 0;padding-left:20px;font-size:14px}
+#workDlg li{margin:0 0 12px}
+#workDlg .btn.wide{margin-top:8px}
+#workBriefRow:not([hidden]){display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:500;color:var(--muted);margin-top:14px}
+#workBrief{flex:none;width:100%;height:auto;min-height:76px;padding:10px 12px;resize:vertical;font:inherit;font-size:14px;font-weight:400;color:var(--text)}
 #agentDlg h3{font-size:14px;margin:20px 0 0}
 #agentDlg .hint{margin:4px 0 8px}
 #agentDlg .url{width:100%;max-width:none}
@@ -350,6 +355,7 @@ dialog#agentDlg{width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 32p
   <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
   <symbol id="i-file"viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6M8 6l-6 6 6 6"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
   <symbol id="i-clip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
@@ -411,6 +417,7 @@ dialog#agentDlg{width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 32p
           <div class="menu" id="attachMenu" role="menu" hidden>
             <button type="button" role="menuitem" data-pick="files"><svg class="i"><use href="#i-file"/></svg>Files</button>
             <button type="button" role="menuitem" data-pick="folder"><svg class="i"><use href="#i-folder"/></svg>Folder</button>
+            <button type="button" role="menuitem" data-pick="work"><svg class="i"><use href="#i-code"/></svg>Unfinished work</button>
             <div class="menusep" role="separator"></div>
             <button type="button" role="menuitemcheckbox" aria-checked="true" id="skipJunk" title="When sending a folder, leave out node_modules, .git and whatever its .gitignore lists"><svg class="i"><use href="#i-check"/></svg>Skip junk folders</button>
           </div>
@@ -496,10 +503,25 @@ dialog#agentDlg{width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 32p
   <p class="hint">Save it on the agent’s computer as <code>.claude/skills/localshare/SKILL.md</code> in your user folder.</p>
   <a class="btn" id="agentSkill" download="SKILL.md"><svg class="i sm"><use href="#i-download"/></svg>Download SKILL.md</a>
   <h3>Or use it yourself, from a terminal</h3>
-  <p class="hint">On a Windows computer without LocalShare, paste this into PowerShell. Then <code>npm test | lsend <span id="termRoom"></span></code> sends what a command prints, and <code>lget <span id="termRoom2"></span></code> gets the newest message or file.</p>
+  <p class="hint">On a Windows computer without LocalShare, paste this line into PowerShell. Until you close that window, <code>npm test | lsend <span id="termRoom"></span></code> sends what a command prints, and <code>lget <span id="termRoom2"></span></code> gets the newest message or file. The line works for an hour.</p>
   <button class="btn" type="button" id="termCopy" disabled><svg class="i sm"><use href="#i-copy"/></svg><span>Copy for PowerShell</span></button>
   <div class="agentnote" id="agentKeyNote" hidden>All of these contain a key that opens every room here, so give them only to agents you trust. Changing the passcode or resetting the key cuts every agent off.
     <button class="btn" type="button" id="agentReset" hidden>Reset agent key</button></div>
+</dialog>
+
+<dialog id="workDlg" aria-labelledby="workTitle">
+  <div class="dlghead"><h2 id="workTitle"></h2><button class="iconbtn" type="button" id="workClose" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+  <p class="secstate" id="workAbout"></p>
+  <label id="workBriefRow">What is done, and what is next<textarea id="workBrief" class="field" rows="3" placeholder="Login form done. Next: error messages."></textarea></label>
+  <ol>
+    <li>On the computer with the project, open PowerShell in the project’s folder.</li>
+    <li>Copy this line and paste it there.
+      <button class="btn primary wide" type="button" id="workCopy" disabled><svg class="i sm"><use href="#i-copy"/></svg><span>Copy the line</span></button></li>
+    <li id="workThen"></li>
+  </ol>
+  <div class="formerr" id="workErr" role="alert"></div>
+  <p class="hint">Needs git and Windows, nothing else. On a Mac or Linux, ask an agent to do it: see <b>Agent</b> at the top.</p>
+  <p class="hint" id="workKey" hidden>The line works for an hour and lets that PowerShell window into every room here, so don’t share it.</p>
 </dialog>
 
 <div id="scrim"></div>
@@ -694,7 +716,7 @@ dialog#agentDlg{width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 32p
 
   // ---------- rooms & links ----------
   let room = cleanRoom(location.pathname.slice(1)) || 'general';
-  let joinUrls = [], agentKey = '', agentGuide = '', termText = '';
+  let joinUrls = [], agentKey = '', agentGuide = '';
   function roomPath(r) { return r === 'general' ? '/' : '/' + r; }
   function roomLinks() {
     const bases = joinUrls.length ? joinUrls : [location.origin];
@@ -1145,6 +1167,13 @@ dialog#agentDlg{width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 32p
       if (del) f.card.appendChild(del);
       f.card.appendChild(dl);
       body.appendChild(f.card);
+      if (/^handoff-[A-Za-z0-9_.-]+\.patch$/.test(ev.name)) {
+        const t = el('button'); t.type = 'button';
+        t.appendChild(icon('code', 'sm')); t.appendChild(document.createTextNode('Take over'));
+        t.title = 'Go on with this work on this computer';
+        t.addEventListener('click', () => openWork(ev.name));
+        actions.appendChild(t);
+      }
     }
     if (actions.childNodes.length) body.appendChild(actions);
   }
@@ -1940,6 +1969,7 @@ dialog#agentDlg{width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 32p
   attachMenu.addEventListener('click', (e) => {
     const b = e.target.closest('[data-pick]'); if (!b) return;
     setMenu(false);
+    if (b.dataset.pick === 'work') { openWork(); return; }
     (b.dataset.pick === 'folder' ? folderInput : $('#fileInput')).click();
   });
   document.addEventListener('click', (e) => { if (!attachMenu.hidden && !attachMenu.parentNode.contains(e.target)) setMenu(false); });
@@ -2119,9 +2149,7 @@ dialog#agentDlg{width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 32p
       + (agentKey ? ' --header "Authorization: Bearer ' + agentKey + '"' : '');
     $('#agentSkill').href = '/api/agent-skill?' + q;
     $('#agentCopy').disabled = $('#termCopy').disabled = true;
-    fetch('/api/terminal.txt?' + q).then((r) => { if (!r.ok) throw 0; return r.text(); }).then((t) => {
-      if (base === agentBase()) { termText = t; $('#termCopy').disabled = false; }
-    }).catch(() => {});
+    getPasteLine(base).then(() => { if (base === agentBase()) $('#termCopy').disabled = false; }).catch(() => {});
     fetch('/api/agent.txt?room=' + encodeURIComponent(room) + '&' + q).then((r) => { if (!r.ok) throw 0; return r.text(); }).then((t) => {
       if (base !== agentBase()) return;
       agentGuide = t; $('#agentText').textContent = t; $('#agentCopy').disabled = false;
@@ -2154,10 +2182,48 @@ dialog#agentDlg{width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 32p
       setTimeout(() => { if (btn.dataset.was) { s.textContent = was; delete btn.dataset.was; } }, 1200);
     });
   }
-  $('#termCopy').addEventListener('click', (e) => copyFrom(e.currentTarget, termText));
+  $('#termCopy').addEventListener('click', (e) => copyFrom(e.currentTarget, pasteLine));
   $('#agentCopy').addEventListener('click', (e) => copyFrom(e.currentTarget, agentGuide));
   $('#agentCmd').addEventListener('click', (e) => copyFrom(e.currentTarget, e.currentTarget.dataset.was || e.currentTarget.textContent.trim()));
   $('#agentMcp').addEventListener('click', (e) => copyFrom(e.currentTarget, e.currentTarget.dataset.was || e.currentTarget.textContent.trim()));
+
+  // Handing work over: a page can't run git, so it gives one line to paste into PowerShell.
+  let pasteLine = '', pasteTimer = null, workFile = '';
+  function getPasteLine(base) {
+    return fetch('/api/terminal-link?base=' + encodeURIComponent(base)).then((r) => { if (!r.ok) throw 0; return r.json(); })
+      .then((d) => { pasteLine = 'irm ' + psText(d.url) + ' | iex'; });
+  }
+  // Text as PowerShell reads it, on one line. PowerShell also ends a text at a curly quote.
+  function psText(s) {
+    const lines = s.trim().split(/\r?\n/).map((l) => "'" + l.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/['\u2018-\u201b]/g, '$&$&') + "'");
+    return lines.length > 1 ? '(' + lines.join(',') + ' -join "`n")' : lines[0];
+  }
+  const workDlg = $('#workDlg'), workBrief = $('#workBrief');
+  function openWork(file) {
+    const give = !file; workFile = file || '';
+    $('#workTitle').textContent = give ? 'Hand over unfinished work' : 'Take over this work';
+    $('#workAbout').textContent = give
+      ? 'Sends what you haven’t pushed yet to /' + room + ', so you can go on with it on another computer. Files with secrets, like .env, stay behind.'
+      : 'Puts these changes into your copy of the project.';
+    $('#workBriefRow').hidden = !give;
+    $('#workThen').textContent = give ? 'It appears in this room. On the other computer, click Take over on it.'
+      : 'It shows what would change and asks before it changes anything.';
+    $('#workKey').hidden = !hasPasscode;
+    const fresh = () => getPasteLine(location.origin).then(() => { $('#workErr').textContent = ''; $('#workCopy').disabled = false; })
+      .catch(() => { $('#workCopy').disabled = true; $('#workErr').textContent = 'Could not reach LocalShare. Close this and try again.'; });
+    $('#workErr').textContent = ''; $('#workCopy').disabled = true; fresh();
+    clearInterval(pasteTimer); pasteTimer = setInterval(fresh, 30 * 60 * 1000);
+    if (workDlg.showModal) workDlg.showModal(); else workDlg.setAttribute('open', '');
+    if (give) workBrief.focus();
+  }
+  $('#workCopy').addEventListener('click', (e) => {
+    if (!workFile && !workBrief.value.trim()) { $('#workErr').textContent = 'Write a few words first, for whoever goes on with it.'; workBrief.focus(); return; }
+    $('#workErr').textContent = '';
+    copyFrom(e.currentTarget, pasteLine + '; ' + (workFile ? 'ltake ' + room + ' ' + workFile
+      : 'lhandoff ' + room + ' ' + psText(workBrief.value) + (deleteAfter ? ' -DeleteAfter ' + deleteAfter : '')));
+  });
+  $('#workClose').addEventListener('click', () => workDlg.close());
+  workDlg.addEventListener('close', () => clearInterval(pasteTimer));
 
   // Host only: set, change or remove the passcode.
   const secDlg = $('#secDlg'), secInput = $('#secInput'), secErr = $('#secErr');

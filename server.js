@@ -1505,7 +1505,246 @@ The user usually names the room. Where the examples say ROOM, put its name; if n
 ${agentGuide(base, 'ROOM')}`;
 }
 
-// Two PowerShell functions, for a person on a computer without LocalShare.
+// lhandoff and ltake: the handoff and take commands for a computer with only git and PowerShell.
+// Same patch, same rules: the patterns come from the functions those commands use.
+function handoffPowerShell() {
+  const q = (s) => "'" + s.replace(/'/g, "''") + "'";
+  const net = (re) => (re.flags.includes('i') ? '(?i:' : '(?-i:') + re.source + ')';
+  const [notSecret, ...secret] = secretNames();
+  return String.raw`
+#   lhandoff work "what is done, what is next"    hand over the uncommitted work of the git project you are in
+#   ltake work                                    look at the work handed over, and apply it if you agree
+$LocalShareRules = @{
+  NotSecret = @NOTSECRET@
+  SecretFile = @SECRETFILE@
+  RunsItself = @RUNSITSELF@
+  Kinds = @(
+@KINDS@
+  )
+}
+function LsGit([string[]]$Do) {
+  $all = @(& git -C $LsRoot -c "core.hooksPath=$LsHooks" -c core.quotePath=false -c core.safecrlf=false @Do 2>&1)
+  $failed = $LASTEXITCODE
+  $words = ($all | Where-Object { $_ -is [Management.Automation.ErrorRecord] } | ForEach-Object { $_.Exception.Message }) -join ' '
+  if ($failed) { throw "git $($Do[0]): $words" }
+  ($all | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] }) -join [string][char]10
+}
+function LsTry([string[]]$Do) { try { (LsGit $Do).Trim() } catch { '' } }
+function LsList([string[]]$Do) { @((LsGit $Do).Split([char]0) | Where-Object { $_ }) }
+function LsPlain([string]$s) { $s -replace '[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]', '' }
+# Runs a step inside the git project of this folder, with scratch files that are always cleaned up.
+function LsProject([scriptblock]$Step, [string]$Sorry) {
+  $ErrorActionPreference = 'Continue'
+  $was = [Console]::OutputEncoding; $wasIndex = $env:GIT_INDEX_FILE; $LsScratch = $null
+  try {
+    try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw 'git is not installed here.' }
+    $LsRoot = (Get-Location).ProviderPath; $LsHooks = 'none'
+    $top = LsTry 'rev-parse', '--show-toplevel'
+    if (-not $top) { throw 'This folder is not in a git project. Go to the project with cd first.' }
+    $gitDir = LsGit 'rev-parse', '--absolute-git-dir'
+    $LsRoot = $top
+    $LsScratch = "$gitDir/localshare/" + [guid]::NewGuid().ToString('n')
+    $LsHooks = "$LsScratch/no-hooks"
+    [void][IO.Directory]::CreateDirectory($LsHooks)
+    & $Step
+  } catch { Write-Host "$Sorry $(($_.Exception.Message -split [char]10 | ForEach-Object { LsPlain $_ }) -join [string][char]10)" -ForegroundColor Yellow }
+  finally {
+    $env:GIT_INDEX_FILE = $wasIndex
+    if ($LsScratch) { Remove-Item -LiteralPath $LsScratch -Recurse -Force -ErrorAction SilentlyContinue }
+    try { [Console]::OutputEncoding = $was } catch { }
+  }
+}
+function lhandoff {
+  param([Parameter(Mandatory)][string]$Room, [Parameter(Mandatory)][string]$Brief, [string[]]$Skip = @(), [switch]$NotSecret, [string]$DeleteAfter = '')
+  $here = (Get-Location).ProviderPath
+  LsProject -Sorry 'Not sent.' {
+    $head = LsTry 'rev-parse', '--verify', 'HEAD'
+    if (-not $head) { throw 'This project has no commits yet. Send the folder instead.' }
+    if (LsGit 'ls-files', '--unmerged') { throw 'Finish the merge first: some files still have conflicts.' }
+
+    # Start from the newest commit the remote has, so commits not pushed yet travel too.
+    $base = ''
+    foreach ($up in (LsTry 'rev-parse', '--symbolic-full-name', '@{upstream}'), 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master') {
+      if (-not $base -and $up -like 'refs/remotes/*') { $base = LsTry 'merge-base', 'HEAD', $up }
+    }
+    $pushed = [bool]$base
+    if (-not $base) { $base = $head }
+
+    # Collect the work in an index of its own. What you have staged stays as it is.
+    $own = @(LsList 'ls-files', '--others', '--exclude-standard', '-z' | Where-Object { $_.EndsWith('/') })
+    $index = "$LsScratch/index"
+    if (Test-Path -LiteralPath "$gitDir/index") { Copy-Item -LiteralPath "$gitDir/index" -Destination $index }
+    $env:GIT_INDEX_FILE = $index
+    [void](LsGit (@('add', '--all', '--', ':/') + @($own | ForEach-Object { ":(top,exclude,literal)$($_.TrimEnd('/'))" })))
+    $changed = LsList 'diff', '--cached', '--name-only', '--no-renames', '-z', $base
+    $skipped = @($Skip | ForEach-Object { [IO.Path]::GetFullPath([IO.Path]::Combine($here, $_)) })
+    $left = @(); $files = @()
+    foreach ($f in $changed) {
+      $name = $f.Substring($f.LastIndexOf('/') + 1).ToLowerInvariant()
+      if (($name -cmatch $LocalShareRules.SecretFile -and $name -cnotmatch $LocalShareRules.NotSecret) -or $skipped -contains [IO.Path]::GetFullPath("$LsRoot/$f")) { $left += $f } else { $files += $f }
+    }
+    if (-not $files) { throw "There are no changes since $($base.Substring(0, 7))$(if ($left) { ', apart from ' + ($left -join ', ') })." }
+    $body = "$LsScratch/body"
+    [void](LsGit (@('diff', '--cached', '--binary', '--full-index', '--no-renames', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=3', '--submodule=short',
+      '--src-prefix=a/', '--dst-prefix=b/', "--output=$body", $base, '--', ':/') + @($left | ForEach-Object { ":(top,exclude,literal)$_" })))
+    $env:GIT_INDEX_FILE = $wasIndex
+    if ((Get-Item -LiteralPath $body).Length -gt 256MB) { throw 'That is more than 256 MB of changes. Leave big files out with -Skip.' }
+
+    $project = $LsRoot.Substring($LsRoot.LastIndexOf('/') + 1)
+    $branch = LsTry 'symbolic-ref', '--short', '-q', 'HEAD'; if (-not $branch) { $branch = '(none)' }
+    $remote = (LsTry 'remote', 'get-url', 'origin') -replace '^[a-z+]+://', '' -replace '^.*@', '' -replace '[?#].*$', '' -replace '^([^/:]{2,}):(?!\d)', '$1/' -replace '\.git/?$', ''
+    $about = @('LocalShare handoff 1', "project: $project", "remote: $remote", "branch: $branch", "base: $base")
+    if ($left) { $about += 'left out: ' + ($left -join ', ') }
+    $about += @((LsTry 'log', '--format=%s', "$base..HEAD") -split [char]10 | Where-Object { $_ } | ForEach-Object { "commit not pushed: $_" })
+    $about += @('') + @($Brief.Trim() -split '\r?\n')
+
+    Write-Host 'Checking for secrets...'
+    $any = New-Object Text.RegularExpressions.Regex (($LocalShareRules.Kinds | ForEach-Object { $_[1] }) -join '|')
+    $found = [ordered]@{}
+    # .NET counts letters of every language as part of a word, the patterns only the English ones.
+    $odd = New-Object Text.RegularExpressions.Regex '[^\x00-\x7f]'
+    $look = { param($file, $line) $line = $odd.Replace($line, [string][char]0xa4); if ($any.IsMatch($line) -and -not $found.Contains($file)) { $found[$file] = @($LocalShareRules.Kinds | Where-Object { [regex]::IsMatch($line, $_[1]) })[0][0] } }
+    foreach ($line in $about) { & $look 'the brief or a commit message' $line }
+    $file = ''
+    foreach ($line in [IO.File]::ReadLines($body)) {
+      if ($line -cmatch '^(\+\+\+ "?b|--- "?a)/(.*?)"?\s*$') { $file = $Matches[2] }
+      elseif ($line -ceq '+version https://git-lfs.github.com/spec/v1') { throw "Git LFS keeps $file outside the project, so a handoff can't carry it. Leave it out with -Skip, and send it as a file." }
+      elseif ($any.IsMatch($odd.Replace($line, [string][char]0xa4))) { & $look $file $line }
+    }
+    # Binary files, and text saved as UTF-16, are packed in the patch: look at the files themselves.
+    foreach ($f in $files) {
+      if (-not [IO.File]::Exists("$LsRoot/$f")) { continue }
+      $bytes = [IO.File]::ReadAllBytes("$LsRoot/$f")
+      if ([Array]::IndexOf($bytes, [byte]0) -lt 0) { continue }
+      foreach ($line in [Text.Encoding]::GetEncoding(28591).GetString($bytes).Replace([string][char]0, '') -replace $odd, [string][char]0xa4 -split '[\r\n]+') { if ($any.IsMatch($line)) { & $look $f $line } }
+    }
+    if ($found.Count -and -not $NotSecret) {
+      throw ((@('This looks secret:') + @($found.Keys | ForEach-Object { "  $($_): $($found[$_])" }) + @('Take it out, or leave the file behind with -Skip FILE. If it is not a secret, add -NotSecret.')) -join [string][char]10)
+    }
+
+    $name = $project -replace '[^A-Za-z0-9_.-]+', '-'; if ($name.Length -gt 60) { $name = $name.Substring(0, 60) }
+    $name = "handoff-$name-$($base.Substring(0, 7))-$(Get-Date -Format 'MMdd-HHmm')-$([guid]::NewGuid().ToString('n').Substring(0, 6)).patch"
+    $to = [IO.File]::Create("$LsScratch/$name")
+    try {
+      $top = [Text.Encoding]::UTF8.GetBytes((($about | ForEach-Object { "# $_".TrimEnd() + [char]10 }) -join '') + [char]10)
+      $to.Write($top, 0, $top.Length)
+      $from = [IO.File]::OpenRead($body); try { $from.CopyTo($to) } finally { $from.Close() }
+    } finally { $to.Close() }
+    [void](lsend $Room "$LsScratch/$name" -DeleteAfter $DeleteAfter)
+    $n = "$($files.Count) file$(if ($files.Count -ne 1) { 's' })"
+    [void]("Handoff of $project, branch $branch, from commit $($base.Substring(0, 7)) ($n)", '', $Brief.Trim(), '', @HOWTAKE@ | lsend $Room -DeleteAfter $DeleteAfter)
+    Write-Host "Handed over $n to /$Room" -ForegroundColor Green
+    $files | Select-Object -First 30 | ForEach-Object { Write-Host "  $(LsPlain $_)" }
+    if ($files.Count -gt 30) { Write-Host "  and $($files.Count - 30) more" }
+    if ($left) { Write-Host "Left out: $(LsPlain ($left -join ', '))" }
+    foreach ($o in $own) { Write-Host "$(LsPlain $o) is a git project of its own, so it is not included." }
+    if (-not $pushed) { Write-Host "Commit $($base.Substring(0, 7)) is not on a remote. Push it, or the other computer can't use this." -ForegroundColor Yellow }
+  }
+}
+function ltake {
+  param([Parameter(Mandatory)][string]$Room, [string]$File = '')
+  LsProject -Sorry 'Not applied.' {
+    $all = @(Invoke-RestMethod "$($LocalShare.Base)/api/files?room=$([uri]::EscapeDataString($Room))" -Headers $LocalShare.Headers | ForEach-Object { $_ } | Where-Object { -not $_.folder -and $_.name -match '^handoff-[A-Za-z0-9_.-]+\.patch$' })
+    $pick = @($all | Where-Object { -not $File -or $_.name -eq $File })[0]
+    if (-not $pick) { throw "No work has been handed over in /$Room$(if ($File) { " as $File" })." }
+    $patch = "$LsScratch/work.patch"
+    $web = New-Object Net.WebClient
+    foreach ($k in $LocalShare.Headers.Keys) { $web.Headers[$k] = $LocalShare.Headers[$k] }
+    $web.DownloadFile("$($LocalShare.Base)/files/$([uri]::EscapeDataString($Room))/$($pick.name)", $patch)
+
+    $r = New-Object IO.StreamReader $patch
+    try { $about = @(while ($null -ne ($line = $r.ReadLine()) -and $line.StartsWith('#')) { LsPlain $line.Substring(1).Trim() }) } finally { $r.Close() }
+    $part = { param($k) $l = @($about | Where-Object { $_.StartsWith("$($k): ") })[0]; if ($l) { $l.Substring($k.Length + 2) } else { '' } }
+    $base = & $part 'base'
+    if ($about[0] -cne 'LocalShare handoff 1' -or $base -cnotmatch '^[0-9a-f]{40}([0-9a-f]{24})?$') { throw "$($pick.name) is not work handed over with LocalShare." }
+    $short = $base.Substring(0, 7)
+    if ((LsTry 'cat-file', '-t', $base) -ne 'commit') { [void](LsTry 'fetch', '--quiet') }
+    if ((LsTry 'cat-file', '-t', $base) -ne 'commit') { throw "This project doesn't have commit $short, which the work starts from. Is this the right project ($(& $part 'project'))? If so, push that commit from the other computer." }
+
+    # Try it on the commit it was made from, in an index of its own.
+    $env:GIT_INDEX_FILE = "$LsScratch/index"
+    [void](LsGit 'read-tree', $base)
+    [void](LsGit 'apply', '--cached', '--whitespace=nowarn', $patch)
+    $raw = LsList 'diff', '--cached', '--raw', '--no-renames', '-z', $base
+    $env:GIT_INDEX_FILE = $wasIndex
+    $files = @(for ($i = 0; $i + 1 -lt $raw.Count; $i += 2) { $w = $raw[$i].Split(' '); [pscustomobject]@{ Mode = $w[1]; Kind = $w[4].Substring(0, 1); Name = $raw[$i + 1] } })
+    $ignored = @(for ($i = 0; $i -lt $files.Count; $i += 100) { (LsTry (@('check-ignore', '--') + @($files[$i..[Math]::Min($i + 99, $files.Count - 1)].Name))) -split [char]10 })
+
+    # A folder here can be a link to another place, as pnpm makes in node_modules.
+    foreach ($f in $files) {
+      $parts = $f.Name.Split('/')
+      for ($i = 1; $i -lt $parts.Count; $i++) {
+        $dir = $parts[0..($i - 1)] -join '/'
+        $item = Get-Item -LiteralPath "$LsRoot/$dir" -Force -ErrorAction SilentlyContinue
+        if ($item -and $item.LinkType) { throw "Not safe: $($f.Name) would be written through the link $dir, outside this project." }
+      }
+    }
+    $now = LsGit 'rev-parse', 'HEAD'; $onBranch = LsTry 'symbolic-ref', '--short', '-q', 'HEAD'
+    $branch = ''
+    if ($now -ne $base) {
+      $branch = "handoff-$short"
+      for ($i = 2; LsTry 'rev-parse', '--verify', '-q', "refs/heads/$branch"; $i++) { $branch = "handoff-$short-$i" }
+    }
+    $check = {
+      if (LsGit 'status', '--porcelain') { throw 'This project has changes of its own. Commit or stash them first.' }
+      $tracked = New-Object 'Collections.Generic.HashSet[string]' (, [string[]](LsList 'ls-files', '-z'))
+      foreach ($f in $files) { if ($f.Kind -eq 'A' -and -not $tracked.Contains($f.Name) -and (Test-Path -LiteralPath "$LsRoot/$($f.Name)")) { throw "$($f.Name) is already here, and git ignores it. Move it away first." } }
+    }
+
+    Write-Host ''
+    $about | Select-Object -Skip 1 | ForEach-Object { Write-Host "  $_" }
+    Write-Host ''
+    foreach ($f in $files) {
+      $kind = if ($f.Kind -eq 'A') { 'new     ' } elseif ($f.Kind -eq 'D') { 'deleted ' } else { 'changed ' }
+      $note = if ($f.Mode -eq '120000') { 'a link to another file or folder, look closely' } elseif ($f.Mode -eq '160000') { 'a submodule: another project, at a commit they chose' }
+        elseif ($ignored -contains $f.Name) { 'git ignores this here, so git status will not show it' } elseif ($f.Mode -eq '100755' -or $f.Name -cmatch $LocalShareRules.RunsItself) { 'can run code or steer an agent, look closely' } else { '' }
+      Write-Host "  $kind $(LsPlain $f.Name)" -NoNewline
+      Write-Host $(if ($note) { "   <- $note" } else { '' }) -ForegroundColor Yellow
+    }
+    Write-Host ''
+    $there = & $part 'remote'
+    $mine = (LsTry 'remote', 'get-url', 'origin') -replace '^[a-z+]+://', '' -replace '^.*@', '' -replace '[?#].*$', '' -replace '^([^/:]{2,}):(?!\d)', '$1/' -replace '\.git/?$', ''
+    if ($there -and $mine -and $there -ne $mine) { Write-Host "Careful: it comes from $there, and this is $mine." -ForegroundColor Yellow }
+    if ($branch) {
+      Write-Host "You are on another commit, so it goes on a new branch, $branch, from $short."
+      try { [void](LsGit 'merge-base', '--is-ancestor', $base, 'HEAD') } catch { Write-Host "Careful: $short is not in the history of what you have now, so other files change too." -ForegroundColor Yellow }
+    }
+    & $check
+    do {
+      $answer = Read-Host 'Apply it? y = yes, d = show every change, Enter = no'
+      if ($answer -match '^\s*d') { foreach ($line in [IO.File]::ReadLines($patch)) { Write-Host (LsPlain ($line -replace [char]9, '    ')) } }
+    } while ($answer -match '^\s*d')
+    if ($answer -notmatch '^\s*y(es)?\s*$') { Write-Host 'Nothing was changed.'; return }
+    & $check
+
+    if ($branch) { [void](LsGit 'switch', '--quiet', '-c', $branch, $base) }
+    try {
+      [void](LsGit 'apply', '--index', '--whitespace=nowarn', $patch)
+      [void](LsGit 'reset', '--quiet')
+    } catch {
+      # The project was clean, and none of the new files were here, so this only undoes our own work.
+      $why = $_.Exception.Message
+      [void](LsGit 'reset', '--quiet', '--hard')
+      foreach ($f in $files) { if ($f.Kind -eq 'A' -and (Test-Path -LiteralPath "$LsRoot/$($f.Name)" -PathType Leaf)) { Remove-Item -LiteralPath "$LsRoot/$($f.Name)" -Force } }
+      if ($branch) {
+        if ($onBranch) { [void](LsGit 'switch', '--quiet', $onBranch) } else { [void](LsGit 'switch', '--quiet', '--detach', $now) }
+        [void](LsGit 'branch', '--quiet', '-D', $branch)
+      }
+      throw "Everything is as it was. $why"
+    }
+    Write-Host "Applied $($files.Count) file$(if ($files.Count -ne 1) { 's' })$(if ($branch) { " on the new branch $branch" }). Nothing is committed." -ForegroundColor Green
+  }
+}
+`
+    .replace('@NOTSECRET@', () => q(net(notSecret)))
+    .replace('@SECRETFILE@', () => q(secret.map(net).join('|')))
+    .replace('@RUNSITSELF@', () => q(net(runsItselfPattern())))
+    .replace('@KINDS@', () => secretKinds().map(([name, re]) => `    , @(${q(name)}, ${q(net(re))})`).join('\n'))
+    .replace('@HOWTAKE@', () => q(howToTake()));
+}
+
+// PowerShell functions for a person on a computer without LocalShare.
 function terminalText(base) {
   return `# LocalShare in this PowerShell window. Paste it in, or add it to the file $PROFILE names to keep it.
 #   lsend work notes.txt      send a file to the room "work"
@@ -1513,11 +1752,11 @@ function terminalText(base) {
 #   lget work                 print the newest message, or save the newest file here
 $LocalShare = @{ Base = '${base}'; Headers = @{ ${agentKey() ? `Authorization = 'Bearer ${agentKey()}'` : ''} } }
 function lsend {
-  param([Parameter(Mandatory)][string]$Room, [string]$File, [Parameter(ValueFromPipeline)]$InputObject)
+  param([Parameter(Mandatory)][string]$Room, [string]$File, [Parameter(ValueFromPipeline)]$InputObject, [string]$DeleteAfter = '')
   begin { $all = New-Object Collections.ArrayList }
   process { if ($null -ne $InputObject) { [void]$all.Add($InputObject) } }
   end {
-    $to = "room=$([uri]::EscapeDataString($Room))&from=$([uri]::EscapeDataString($env:COMPUTERNAME))"
+    $to = "room=$([uri]::EscapeDataString($Room))&from=$([uri]::EscapeDataString($env:COMPUTERNAME))&delete_after=$([uri]::EscapeDataString($DeleteAfter))"
     if ($File) {
       $f = Get-Item -LiteralPath $File -ErrorAction Stop
       if ($f.PSIsContainer) { throw 'Zip the folder first.' }
@@ -1549,7 +1788,7 @@ function lget {
   (New-Object Net.WebClient).DownloadFile($m.url, $path)
   "Saved $path"
 }
-`;
+` + handoffPowerShell();
 }
 
 // ---------- server ----------
@@ -1584,7 +1823,7 @@ const server = http.createServer(async (req, res) => {
     if (m === 'POST' && p === '/api/login') return await handleLogin(req, res);
     if (p === '/events' || p.startsWith('/api/') || p.startsWith('/files/')) {
       if (crossSiteRead(req, p)) { req.resume(); return json(res, 403, { error: 'Cross-site request refused' }); }
-      const linked = (p.startsWith('/files/') || p === '/api/message' || p === '/api/upload') && hasSignedLink(req);
+      const linked = (p.startsWith('/files/') || p === '/api/message' || p === '/api/upload' || p === '/api/terminal.txt') && hasSignedLink(req);
       if (!linked && !authed(req)) {
         req.resume();
         return json(res, 401, { error: 'Passcode required. Agents need the key from the Agent button in LocalShare.' });
@@ -1596,6 +1835,10 @@ const server = http.createServer(async (req, res) => {
     if (m === 'GET' && p === '/api/agent-skill') {
       res.setHeader('Content-Disposition', 'attachment; filename="SKILL.md"');
       return send(res, 200, agentSkill(guideBase(req, url)), 'text/markdown; charset=utf-8');
+    }
+    if (m === 'GET' && p === '/api/terminal-link') { // works for an hour, so the line people paste holds no lasting key
+      const base = guideBase(req, url);
+      return json(res, 200, { url: signed(base, '/api/terminal.txt?base=' + encodeURIComponent(base)) });
     }
     if (m === 'GET' && p === '/api/terminal.txt') return send(res, 200, terminalText(guideBase(req, url)), 'text/plain; charset=utf-8');
     if (m === 'POST' && p === '/api/agent-key/reset') return handleResetAgentKey(req, res);
@@ -1972,18 +2215,25 @@ function gitProject() {
 // Files that usually hold secrets. They stay behind, and the sender is told.
 function secretFile(f) {
   const n = f.slice(f.lastIndexOf('/') + 1).toLowerCase();
-  if (/\.pub$|[._-](example|sample|template|dist)(\.|$)/.test(n)) return false;
-  return /^\.env(rc$|[._-]|$)|\.env$/.test(n)
-    || /\.(pem|key|p8|p12|pfx|jks|keystore|kdbx|ppk|tfvars|tfstate(\.backup)?)$/.test(n)
-    || /^(id_(rsa|dsa|ecdsa|ed25519).*|\.netrc|_netrc|\.npmrc|\.pypirc|\.pgpass|\.htpasswd|\.git-credentials|\.dev\.vars.*|credentials(\.json)?|secrets?\.(json|ya?ml|toml|ini|txt)|client_secret.*\.json|service[-_]?account.*\.json)$/.test(n);
+  const [not, ...secret] = secretNames();
+  return !not.test(n) && secret.some((re) => re.test(n));
+}
+// For a name in lower case. The first one lists exceptions.
+function secretNames() {
+  return [
+    /\.pub$|[._-](example|sample|template|dist)(\.|$)/,
+    /^\.env(rc$|[._-]|$)|\.env$/,
+    /\.(pem|key|p8|p12|pfx|jks|keystore|kdbx|ppk|tfvars|tfstate(\.backup)?)$/,
+    /^(id_(rsa|dsa|ecdsa|ed25519).*|\.netrc|_netrc|\.npmrc|\.pypirc|\.pgpass|\.htpasswd|\.git-credentials|\.dev\.vars.*|credentials(\.json)?|secrets?\.(json|ya?ml|toml|ini|txt)|client_secret.*\.json|service[-_]?account.*\.json)$/,
+  ];
 }
 
 // Things shaped like keys. Adapted from gitleaks (https://github.com/gitleaks/gitleaks),
 // MIT License, Copyright (c) 2019 Zachary Rice: permission is granted, free of charge, to any
 // person to deal in the software without restriction, provided this notice is kept. It comes
 // without warranty of any kind.
-function secretIn(line) {
-  const kinds = [
+function secretKinds() {
+  return [
     ['a private key', /-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY/i],
     ['an AWS key', /\b(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}\b/],
     ['a GitHub token', /\b(?:gh[pousr]_[0-9a-zA-Z]{36}|github_pat_\w{82})/],
@@ -2000,9 +2250,13 @@ function secretIn(line) {
     ['a password or key', /(?:passw(?:or)?d|secret|api[_-]?key|access[_-]?key|auth[_-]?token|private[_-]?key)["'\]]{0,2}\s*[:=]\s*["'](?=[^"']*[0-9])(?=[^"']*[a-z])[^\s"'${}<>()]{12,}["']/i],
     ['a password or key', /^[+\- ]?\s*(?:export\s+)?[A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY|ACCESS_KEY|PRIVATE_KEY)[A-Z0-9_]*=(?!process\.|import\.|your|change|xxx)[^\s"'$<>{}()%;,]{8,}\s*$/],
   ];
-  const hit = kinds.find(([, re]) => re.test(line));
+}
+function secretIn(line) {
+  const hit = secretKinds().find(([, re]) => re.test(line));
   return hit ? hit[0] : null;
 }
+
+function howToTake() { return 'To take it over, open this room on the other computer and click Take over on the file above.'; }
 
 async function runHandoff(args) {
   const usage = [
@@ -2112,7 +2366,7 @@ async function runHandoff(args) {
     await uploadFile(ls, out, name, from, after);
     await ls.post('/api/message', JSON.stringify({
       room: ls.room, from, delete_after: after,
-      text: `Handoff of ${p.name}, branch ${branch}, from commit ${base.slice(0, 7)} (${files.length} ${files.length === 1 ? 'file' : 'files'})\n\n${brief.trim()}\n\nTo take it, run in the project:  LocalShare take ${ls.room} ${name}`,
+      text: `Handoff of ${p.name}, branch ${branch}, from commit ${base.slice(0, 7)} (${files.length} ${files.length === 1 ? 'file' : 'files'})\n\n${brief.trim()}\n\n${howToTake()}`,
     }), { 'Content-Type': 'application/json' });
     console.log(`\n  Handed over to /${ls.room} as ${name}\n`);
     for (const f of files.slice(0, 30)) console.log('    ' + plain(f));
@@ -2124,8 +2378,9 @@ async function runHandoff(args) {
 }
 
 // Files that can run code by themselves, or steer an agent.
-function runsItself(f) {
-  return /(^|\/)(package\.json|\.npmrc|\.yarnrc(\.yml)?|pnpm-workspace\.yaml|\.pnpmfile\.c?js|binding\.gyp|(gnu)?makefile|.*\.mk|dockerfile.*|.*compose.*\.ya?ml|\.envrc|\.gitattributes|\.gitmodules|\.lfsconfig|\.pre-commit-config\.yaml|\.?lefthook(-local)?\.(ya?ml|toml|json)|\.lintstagedrc.*|pyproject\.toml|setup\.(py|cfg)|conftest\.py|build\.rs|.*\.gradle(\.kts)?|.*\.(csproj|props|targets)|claude(\.local)?\.md|agents(\.override)?\.md|gemini\.md|\.(cursor|windsurf|cline)rules|\.mcp\.json|.*\.(ps1|psm1|bat|cmd|sh|exe|dll|vbs)|[^/]*\.config\.[cm]?[jt]s)$|(^|\/)(\.husky|\.githooks|\.github|\.gitlab-ci\.yml|\.circleci|\.vscode|\.idea|\.devcontainer|\.cargo|\.claude|\.cursor|\.codex|\.windsurf|\.clinerules)(\/|$)/i.test(f);
+function runsItself(f) { return runsItselfPattern().test(f); }
+function runsItselfPattern() {
+  return /(^|\/)(package\.json|\.npmrc|\.yarnrc(\.yml)?|pnpm-workspace\.yaml|\.pnpmfile\.c?js|binding\.gyp|(gnu)?makefile|.*\.mk|dockerfile.*|.*compose.*\.ya?ml|\.envrc|\.gitattributes|\.gitmodules|\.lfsconfig|\.pre-commit-config\.yaml|\.?lefthook(-local)?\.(ya?ml|toml|json)|\.lintstagedrc.*|pyproject\.toml|setup\.(py|cfg)|conftest\.py|build\.rs|.*\.gradle(\.kts)?|.*\.(csproj|props|targets)|claude(\.local)?\.md|agents(\.override)?\.md|gemini\.md|\.(cursor|windsurf|cline)rules|\.mcp\.json|.*\.(ps1|psm1|bat|cmd|sh|exe|dll|vbs)|[^/]*\.config\.[cm]?[jt]s)$|(^|\/)(\.husky|\.githooks|\.github|\.gitlab-ci\.yml|\.circleci|\.vscode|\.idea|\.devcontainer|\.cargo|\.claude|\.cursor|\.codex|\.windsurf|\.clinerules)(\/|$)/i;
 }
 
 async function runTake(args) {

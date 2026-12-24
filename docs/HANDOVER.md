@@ -2,6 +2,15 @@
 
 Where the work stands. How the project works is in [PROJECT.md](PROJECT.md).
 
+## 2026-12-24: only one PC hosts
+
+The other PC uses the web page only (rule in `CLAUDE.md`). Built in the local app:
+
+- **Unfinished work** (paperclip menu) and **Take over** (on the file) give one line to paste into PowerShell. That PC needs git, nothing of ours.
+- **Copy for PowerShell** in the Agent dialog now copies one line too.
+- Tested on one PC, over its network address with the passcode on. Not yet tried between two real computers.
+- On a Mac or Linux without LocalShare, handing over still goes through an agent.
+
 ## 2026-12-24: moving between machines
 
 Built in the local app. Design: [2026-12-24-moving-between-machines-design.md](superpowers/specs/2026-12-24-moving-between-machines-design.md).
