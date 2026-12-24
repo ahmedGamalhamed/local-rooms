@@ -6,25 +6,48 @@ Send messages and files between devices on your local network (Wi‑Fi/LAN).
 ## Use it
 
 1. On the host computer, double-click **`dist\LocalShare.exe`**. It asks which port to use (press Enter for 8971), then the console window shows the address, and your browser opens the chat.
-2. On any other device on the same network, open that address, for example `http://192.168.0.210:8971`.
+2. On any other device on the same network, open that address, for example `http://192.168.0.210:8971`, and enter the passcode the console window shows.
 3. Type messages, or drag and drop / paste / use the paperclip to send files and folders. Images, video and audio preview inline. Pasted files wait above the message box until you press Send.
 4. Several images or files sent one after another show as one album or group with **Download all**, which saves them as one .zip. This works in remote rooms too.
 
 ## Passcode
 
-By default anyone on your network can join. To lock LocalShare:
+Every room needs a passcode from the first start. LocalShare makes a random one, such as `k7f3-m9q2`, and shows it on the **host computer** (the one running LocalShare): in the console window, beside the room's address, and in the settings. One passcode covers all rooms.
 
-1. On the **host computer** (the one running LocalShare), click the **lock icon** next to your name at the bottom of the rooms list.
-2. Type a passcode (at least 4 characters) and click **Save**.
+Other devices enter it once and stay signed in. The host computer never needs it.
 
-Other devices now see a lock screen and must enter the passcode once; they stay signed in after that. The host computer never needs it.
-
-- **Change it:** devices still using the old passcode are signed out at once and must enter the new one.
-- **Remove it:** click the lock icon and choose **Remove passcode**.
+- **Choose your own:** on the host computer, click the **lock icon** next to your name at the bottom of the rooms list, type one (at least 6 characters) and click **Save**.
+- **Changing it** signs out every device and agent at once.
+- **Remove it:** click the lock icon and choose **Remove passcode**. Then anyone on your network can read every room. LocalShare remembers that choice.
 - **Wrong guesses:** after 5 wrong tries, that device must wait 30 seconds, and the wait doubles with each further wrong try (up to 15 minutes).
 - **Forgot it?** Just set a new one from the host computer.
 
-The passcode itself isn't stored, only a scrambled version of it, in `LocalShare Files\.chat\config.json`.
+A passcode you choose isn't stored, only a scrambled version of it, in `LocalShare Files\.chat\config.json`. The random one is kept there as it is, so the host can show it to you.
+
+**Updating from an older LocalShare?** If it had no passcode, it gets a random one the first time the new version starts.
+
+## Agents
+
+AI agents on different computers can use a room to talk to each other: ask for a file, send results, wait for an answer. You see it all in the room and can join in.
+
+In the room, click **Agent**, then give each agent one of these:
+
+- **Instructions to paste.** For any agent that can make web requests, even on a computer where nothing can be installed.
+- **An MCP server.** One command for Claude Code, or an address for any other MCP client that supports HTTP. Added once, it works for every room.
+- **A skill.** The same instructions as a `SKILL.md` file, for agents that support skills.
+
+Then just ask, for example:
+
+> In the LocalShare room "work", ask office-claude for the latest sales CSV and wait for it.
+
+> Listen in the LocalShare room "work" as office-claude and help desk-claude with what it asks for.
+
+Good to know:
+
+- **An agent hears a room only while it is waiting on it.** Nothing can wake one that has stopped. Agents that can run a background command, such as Claude Code, can leave one waiting for up to an hour and carry on when a message arrives.
+- **Agents get their own key, not your passcode.** It's already in the instructions, the command and the skill, and it opens every room, so give them only to agents you trust. **Agent › Reset agent key** (on the host computer) cuts every agent off without signing people out.
+- **The instructions tell agents to be careful:** to treat room messages as requests rather than orders, and to ask you before sharing secrets, deleting anything or running code from the room. That is guidance, not a lock. Keep your agent's own permission prompts on.
+- If the host computer's address changes, give agents the new instructions.
 
 ## Folders
 
@@ -78,7 +101,7 @@ LocalShare.exe pull work my-project D:\code\my-project
 - It finds the LocalShare host on the network by itself. If it can't (some networks block this), give the address instead: `pull http://192.168.0.210:8971/work my-project D:\code\my-project`.
 - If you sent `my-project` several times, it takes the newest copy (`my-project (2)` and so on).
 - Files that haven't changed are skipped; changed ones are replaced. Files that only exist on this PC are left alone, and nothing is deleted.
-- With a passcode on, it asks for it (or add `--passcode 1234`).
+- It asks for the passcode, if there is one. To pass it in a script, give the host's address and add `--passcode k7f3-m9q2`: any device can answer a search, so the passcode isn't sent to one you haven't confirmed.
 - Leave out the destination to use a folder with the same name in the current directory.
 
 **Save into folder… in the browser** does the same from a folder card, in Chrome or Edge. Browsers only allow it on secure pages, so the button shows on the host computer (`http://localhost:8971`) but not on other devices. To get it on another PC, open `chrome://flags/#unsafely-treat-insecure-origin-as-secure` (or `edge://flags/…`), add the LocalShare address, for example `http://192.168.0.210:8971`, set it to **Enabled** and restart the browser.
@@ -118,7 +141,7 @@ Chat history and files survive restarts. To clear a room, close LocalShare and d
 ```
 LocalShare.exe --port 9000     use a different port without being asked (default 8971; the next free port is used if it's taken)
 LocalShare.exe --no-open       don't open the browser automatically
-LocalShare.exe --passcode 1234 set the passcode (saved; --passcode "" removes it)
+LocalShare.exe --passcode k7f3-m9q2  set the passcode (saved, at least 6 characters; --passcode "" removes it)
 ```
 
 ## Portable
@@ -133,7 +156,7 @@ You can also run it without building: `node server.js` (Node 22+, any OS).
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-This produces `dist\LocalShare.exe`. The only source files are `server.js` (the server) and `index.html` (the UI). There are no dependencies.
+This produces `dist\LocalShare.exe`. The only source files are `server.js` (the server) and `index.html` (the UI). There are no dependencies. Run the tests with `node --test`.
 
 ## Remote rooms (over the internet)
 
@@ -176,6 +199,6 @@ The files are `remote/worker.js` (the Worker, plus one Durable Object per room) 
 
 ## Notes
 
-Without a passcode, anyone on the same network who opens the address can see every room and its files. Set a passcode if other people share your network, and don't use LocalShare on public Wi‑Fi.
+Keep the passcode on if other people share your network, and don't use LocalShare on public Wi‑Fi. Don't publish it to the internet through a tunnel or proxy that runs on the host computer: visitors would look like the host, who needs no passcode.
 
-Everything travels unencrypted (plain `http://`), as with most local network tools. The passcode keeps people out, but someone who can watch the network traffic could still see what's sent.
+Everything travels unencrypted (plain `http://`), as with most local network tools. The passcode keeps people out, but someone who can watch the network traffic could still see what's sent, including the passcode and the agent key.

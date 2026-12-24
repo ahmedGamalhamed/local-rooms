@@ -289,13 +289,29 @@ footer{padding:10px 20px calc(14px + env(safe-area-inset-bottom));flex:none}
 .logo.big .i{width:26px;height:26px}
 .lockcard h1{font-size:21px;margin:0;letter-spacing:-.01em}
 .lockcard p{margin:0 0 6px;color:var(--muted)}
-.lockcard .field{width:100%;height:46px;font-size:16px;text-align:center;background:var(--surface);border-color:var(--border)}
+.lockcard .field{flex:none;width:100%;height:46px;font-size:16px;text-align:center;background:var(--surface);border-color:var(--border)}
 .btn.wide{width:100%;height:46px;font-size:15px}
 .formerr{min-height:1.3em;font-size:13px;color:var(--bad)}
-dialog#secDlg{border:1px solid var(--border);border-radius:16px;padding:20px;width:min(380px,calc(100vw - 32px));background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
-dialog#secDlg::backdrop{background:var(--scrim)}
+dialog#secDlg,dialog#agentDlg{border:1px solid var(--border);border-radius:16px;padding:20px;width:min(380px,calc(100vw - 32px));background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+dialog#secDlg::backdrop,dialog#agentDlg::backdrop{background:var(--scrim)}
+dialog#agentDlg{width:min(480px,calc(100vw - 32px));max-height:calc(100dvh - 32px);overflow:auto}
+#agentDlg h3{font-size:14px;margin:20px 0 0}
+#agentDlg .hint{margin:4px 0 8px}
+#agentDlg .url{width:100%;max-width:none}
+#agentDlg .url span{flex:1;white-space:normal;word-break:break-word;text-align:left;font-family:ui-monospace,Consolas,monospace;font-size:12px}
+#agentAddrRow:not([hidden]){display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--muted);margin-top:12px}
+#agentAddrRow .field{flex:none;width:100%}
+#agentDlg details{margin-top:8px;font-size:13px}
+#agentDlg summary{cursor:pointer;color:var(--muted)}
+#agentText{white-space:pre-wrap;word-break:break-word;max-height:240px;overflow:auto;background:var(--surface-2);border-radius:10px;padding:12px;font-size:12px;margin:8px 0 0}
+#agentSkill{text-decoration:none;color:var(--text)}
+.agentnote .btn{display:flex;margin-top:10px;color:var(--text)}
+.passline{margin-top:14px}
+.passline .url{margin-left:6px;vertical-align:middle}
+.agentnote{margin:20px 0 0;padding:10px 12px;border-radius:10px;background:var(--accent-soft);color:var(--accent-text);font-size:13px}
 #secForm{display:flex;flex-direction:column;gap:8px}
 #secForm > label:not(.showpw){font-size:13px;font-weight:500;color:var(--muted);margin-top:4px}
+#secInput{flex:none;width:100%}
 .dlghead{display:flex;align-items:center;justify-content:space-between;margin:-6px -6px 0 0}
 .dlghead h2{font-size:17px;margin:0}
 .secstate{margin:0;font-size:14px}
@@ -330,6 +346,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
   <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M5 12.55a11 11 0 0 1 14.08 0M1.42 9a16 16 0 0 1 21.16 0M8.53 16.11a6 6 0 0 1 6.95 0M12 20h.01"/></symbol>
   <symbol id="i-upload" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></symbol>
   <symbol id="i-chat" viewBox="0 0 24 24"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></symbol>
+  <symbol id="i-agent" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M9 13v2M15 13v2M2 13v3M22 13v3"/><circle cx="12" cy="3" r="1"/></symbol>
   <symbol id="i-external" viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
 </svg>
 
@@ -365,6 +382,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
         <div class="roomtitle"><span class="slash">/</span><span id="roomName">general</span></div>
         <div class="status"><span class="dot" id="dot"></span><span id="online">Connecting…</span><span id="lockedTag" class="lockedtag" hidden><svg class="i sm"><use href="#i-lock"/></svg>Passcode on</span></div>
       </div>
+      <button class="btn" id="agentBtn" title="Connect an AI agent to this room"><svg class="i sm"><use href="#i-agent"/></svg><span>Agent</span></button>
       <button class="btn" id="filesBtn" title="Files in this room &amp; join links"><svg class="i sm"><use href="#i-folder"/></svg>Files</button>
     </header>
     <main id="log" aria-live="polite"></main>
@@ -395,6 +413,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
     <div class="urls" id="drawerUrls"></div>
     <p class="hint">Open this address on any device on the same Wi‑Fi. Tap to copy.</p>
     <div class="qr" id="qr" hidden></div>
+    <p class="hint passline" id="drawerPass" data-pass hidden></p>
     <h3>All files</h3>
     <div id="fileList"><p class="hint">Loading…</p></div>
   </aside>
@@ -416,8 +435,9 @@ dialog#secDlg::backdrop{background:var(--scrim)}
   <form method="dialog" id="secForm" autocomplete="off">
     <div class="dlghead"><h2 id="secTitle">Settings</h2><button class="iconbtn" type="button" id="secClose" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
     <p class="secstate" id="secState"></p>
+    <p class="hint" data-pass hidden></p>
     <label for="secInput" id="secLabel">New passcode</label>
-    <input id="secInput" class="field" type="password" autocomplete="new-password" placeholder="At least 4 characters">
+    <input id="secInput" class="field" type="password" autocomplete="new-password" placeholder="At least 6 characters">
     <label class="showpw"><input type="checkbox" id="secShow"> Show passcode</label>
     <div class="formerr" id="secErr" role="alert"></div>
     <div class="dlgactions">
@@ -430,6 +450,26 @@ dialog#secDlg::backdrop{background:var(--scrim)}
       <p class="hint" id="startHint"></p>
     </div>
   </form>
+</dialog>
+
+<dialog id="agentDlg" aria-labelledby="agentTitle">
+  <div class="dlghead"><h2 id="agentTitle">Connect an agent</h2><button class="iconbtn" type="button" id="agentClose" aria-label="Close"><svg class="i"><use href="#i-x"/></svg></button></div>
+  <p class="secstate">An AI agent on any computer on this network can join <b id="agentRoom"></b>, send messages and files, and wait for replies.</p>
+  <label id="agentAddrRow" hidden>Address of this LocalShare<select id="agentAddr" class="field"></select></label>
+  <h3>Paste into the agent</h3>
+  <p class="hint">For any agent that can make web requests. Nothing to install.</p>
+  <button class="btn primary wide" type="button" id="agentCopy" disabled><svg class="i sm"><use href="#i-copy"/></svg><span>Copy instructions</span></button>
+  <details><summary>Show the instructions</summary><pre id="agentText"></pre></details>
+  <h3>Or add it as an MCP server</h3>
+  <p class="hint">In Claude Code, run this once on the agent’s computer. It works for every room.</p>
+  <button class="url" type="button" id="agentCmd"><span></span><svg class="i sm"><use href="#i-copy"/></svg></button>
+  <p class="hint">In another MCP client, add this address (type: HTTP), with the same Authorization header if the command shows one:</p>
+  <button class="url" type="button" id="agentMcp"><span></span><svg class="i sm"><use href="#i-copy"/></svg></button>
+  <h3>Or install the skill</h3>
+  <p class="hint">Save it on the agent’s computer as <code>.claude/skills/localshare/SKILL.md</code> in your user folder.</p>
+  <a class="btn" id="agentSkill" download="SKILL.md"><svg class="i sm"><use href="#i-download"/></svg>Download SKILL.md</a>
+  <div class="agentnote" id="agentKeyNote" hidden>All three contain a key that opens every room here, so give them only to agents you trust. Changing the passcode or resetting the key cuts every agent off.
+    <button class="btn" type="button" id="agentReset" hidden>Reset agent key</button></div>
 </dialog>
 
 <div id="scrim"></div>
@@ -476,6 +516,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
 
   let clientId = store.get('ls.id');
   if (!clientId) { clientId = Math.random().toString(36).slice(2, 10); store.set('ls.id', clientId); }
+  let myId = ''; // how the server shows this device's id on messages
 
   // ---------- helpers ----------
   function el(tag, cls, text) {
@@ -535,12 +576,12 @@ dialog#secDlg::backdrop{background:var(--scrim)}
   let myName = store.get('ls.name') || defaultName();
   store.set('ls.name', myName);
   nameEl.value = myName;
-  paintAvatar($('#meAvatar'), myName, clientId);
+  paintAvatar($('#meAvatar'), myName, myId || clientId);
   nameEl.addEventListener('change', () => {
     myName = nameEl.value.trim().slice(0, 40) || defaultName();
     nameEl.value = myName;
     store.set('ls.name', myName);
-    paintAvatar($('#meAvatar'), myName, clientId);
+    paintAvatar($('#meAvatar'), myName, myId || clientId);
   });
   nameEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameEl.blur(); });
 
@@ -549,16 +590,19 @@ dialog#secDlg::backdrop{background:var(--scrim)}
     const t = $('#toast'); t.textContent = msg; t.classList.add('show');
     clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 1600);
   }
-  function copyText(t) {
-    const done = () => toast('Copied');
+  function copyText(t, onDone) {
+    const done = onDone || (() => toast('Copied'));
     if (navigator.clipboard && window.isSecureContext) {
       navigator.clipboard.writeText(t).then(done, () => fallback());
     } else fallback();
     function fallback() {
       const ta = document.createElement('textarea');
       ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select();
-      try { document.execCommand('copy'); done(); } catch (e) { toast('Copy failed'); }
+      // Everything outside an open dialog is inert, so copying only works from inside it.
+      (document.querySelector('dialog[open]') || document.body).appendChild(ta); ta.focus(); ta.select();
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { /* not allowed */ }
+      if (ok) done(); else toast('Copy failed');
       ta.remove();
     }
   }
@@ -619,7 +663,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
 
   // ---------- rooms & links ----------
   let room = cleanRoom(location.pathname.slice(1)) || 'general';
-  let joinUrls = [];
+  let joinUrls = [], agentKey = '', agentGuide = '';
   function roomPath(r) { return r === 'general' ? '/' : '/' + r; }
   function roomLinks() {
     const bases = joinUrls.length ? joinUrls : [location.origin];
@@ -636,7 +680,20 @@ dialog#secDlg::backdrop{background:var(--scrim)}
       container.appendChild(b);
     });
   }
-  function refreshUrls() { document.querySelectorAll('[data-urls]').forEach(renderUrls); }
+  // The host sees the random passcode wherever it sees an address to open.
+  let shownPass = '';
+  function renderPass(p) {
+    p.innerHTML = ''; p.hidden = !shownPass;
+    if (!shownPass) return;
+    p.appendChild(document.createTextNode('Passcode for other devices:'));
+    const b = el('button', 'url'); b.type = 'button'; b.title = 'Copy the passcode';
+    b.appendChild(el('span', null, shownPass)); b.appendChild(icon('copy', 'sm'));
+    const code = shownPass;
+    b.addEventListener('click', () => copyFrom(b, code));
+    p.appendChild(b);
+  }
+  function refreshUrls() {
+    document.querySelectorAll('[data-pass]').forEach(renderPass); document.querySelectorAll('[data-urls]').forEach(renderUrls); }
 
   // ---------- QR code (byte mode, error correction M, versions 1–15) ----------
   // Made here rather than by a library or web service, since LocalShare often runs without internet.
@@ -796,7 +853,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
     box.appendChild(el('p', 'hint', 'Scan with a phone camera to open ' + u.replace(/^https?:\/\//, '')));
   }
   function loadInfo() {
-    fetch('/api/info').then((r) => r.json()).then((info) => { joinUrls = info.urls || []; refreshUrls(); renderUrls($('#drawerUrls')); renderQr(); }).catch(() => {});
+    return fetch('/api/info').then((r) => r.json()).then((info) => { joinUrls = info.urls || []; agentKey = info.agentKey || ''; shownPass = info.passcode || ''; refreshUrls(); renderUrls($('#drawerUrls')); renderQr(); }).catch(() => {});
   }
 
   // unread tracking: how many events of each room this device has seen
@@ -865,6 +922,8 @@ dialog#secDlg::backdrop{background:var(--scrim)}
     e.appendChild(el('p', null, 'Type a message below, or drop files anywhere to share them. Other devices can join this room at:'));
     const u = el('div', 'urls'); u.setAttribute('data-urls', ''); renderUrls(u);
     e.appendChild(u);
+    const p = el('p', 'passline'); p.setAttribute('data-pass', ''); renderPass(p);
+    e.appendChild(p);
     log.appendChild(e);
   }
 
@@ -906,7 +965,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
   }
 
   function msgShell(ev, cont) {
-    const mine = ev.client === clientId;
+    const mine = !!myId && ev.client === myId;
     const wrap = el('div', 'msg' + (mine ? ' mine' : '') + (cont ? ' cont' : '') + (live ? ' new' : ''));
     wrap.title = fmtClock(ev.time);
     if (!mine) { const a = el('div', 'avatar'); paintAvatar(a, ev.from, ev.client || ev.from); a.setAttribute('aria-hidden', 'true'); wrap.appendChild(a); }
@@ -1398,6 +1457,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
         return;
       }
       if (ev.type === 'history') { // full (re)load of the room
+        if (ev.me && ev.me !== myId) { myId = ev.me; paintAvatar($('#meAvatar'), myName, myId); }
         seen = new Set(); log.innerHTML = ''; tail = newCtx();
         if (!ev.events.length) showEmpty();
         const frag = document.createDocumentFragment();
@@ -1411,7 +1471,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
       if (seen.has(ev.id)) return;
       seen.add(ev.id);
       const empty = $('#empty'); if (empty) empty.remove();
-      const stick = nearBottom() || ev.client === clientId;
+      const stick = nearBottom() || ev.client === myId;
       // live uploads sit at the bottom; keep real messages above them
       const pending = log.querySelector('.msg.pending');
       live = true;
@@ -1419,7 +1479,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
       else renderInto(log, ev, tail);
       live = false;
       if (stick) scrollDown();
-      if (document.hidden && ev.client !== clientId) { unread++; updateTitle(); }
+      if (document.hidden && ev.client !== myId) { unread++; updateTitle(); }
       if (ev.type !== 'msg' && drawer.classList.contains('open')) loadFiles();
     };
   }
@@ -1924,6 +1984,51 @@ dialog#secDlg::backdrop{background:var(--scrim)}
     }).catch(() => { lockErr.textContent = 'Could not reach LocalShare. Check your connection.'; });
   });
 
+  // Connect an agent: the server writes the instructions, for the room and address shown here.
+  const agentDlg = $('#agentDlg');
+  function agentBase() { return $('#agentAddr').value || joinUrls[0] || location.origin; }
+  function fillAgent() {
+    const base = agentBase(), q = 'base=' + encodeURIComponent(base);
+    $('#agentMcp span').textContent = base + '/api/mcp';
+    $('#agentCmd span').textContent = 'claude mcp add --transport http --scope user localshare ' + base + '/api/mcp'
+      + (agentKey ? ' --header "Authorization: Bearer ' + agentKey + '"' : '');
+    $('#agentSkill').href = '/api/agent-skill?' + q;
+    $('#agentCopy').disabled = true;
+    fetch('/api/agent.txt?room=' + encodeURIComponent(room) + '&' + q).then((r) => { if (!r.ok) throw 0; return r.text(); }).then((t) => {
+      if (base !== agentBase()) return;
+      agentGuide = t; $('#agentText').textContent = t; $('#agentCopy').disabled = false;
+    }).catch(() => { $('#agentText').textContent = 'Could not load. Is LocalShare still running?'; });
+  }
+  $('#agentBtn').addEventListener('click', () => loadInfo().then(() => {
+    const sel = $('#agentAddr'); sel.innerHTML = '';
+    joinUrls.forEach((u) => { const o = el('option', null, u.replace(/^http:\/\//, '')); o.value = u; sel.appendChild(o); });
+    if (joinUrls.includes(location.origin)) sel.value = location.origin; // the address that works from here
+    $('#agentAddrRow').hidden = joinUrls.length < 2;
+    $('#agentRoom').textContent = '/' + room;
+    $('#agentKeyNote').hidden = !agentKey;
+    $('#agentReset').hidden = !isHost;
+    fillAgent();
+    if (agentDlg.showModal) agentDlg.showModal(); else agentDlg.setAttribute('open', '');
+  }));
+  $('#agentReset').addEventListener('click', () => {
+    if (!confirm('Reset the agent key? Every connected agent stops working until you give it new instructions.')) return;
+    fetch('/api/agent-key/reset', { method: 'POST' }).then((r) => { if (!r.ok) throw 0; return loadInfo(); })
+      .then(() => { fillAgent(); toast('Agent key reset'); }).catch(() => toast('Could not reset the key'));
+  });
+  $('#agentAddr').addEventListener('change', fillAgent);
+  $('#agentClose').addEventListener('click', () => agentDlg.close());
+  // Toasts sit under an open dialog, so the button itself says "Copied".
+  function copyFrom(btn, text) {
+    copyText(text, () => {
+      const s = btn.querySelector('span'), was = btn.dataset.was || s.textContent;
+      btn.dataset.was = was; s.textContent = 'Copied';
+      setTimeout(() => { if (btn.dataset.was) { s.textContent = was; delete btn.dataset.was; } }, 1200);
+    });
+  }
+  $('#agentCopy').addEventListener('click', (e) => copyFrom(e.currentTarget, agentGuide));
+  $('#agentCmd').addEventListener('click', (e) => copyFrom(e.currentTarget, e.currentTarget.dataset.was || e.currentTarget.textContent.trim()));
+  $('#agentMcp').addEventListener('click', (e) => copyFrom(e.currentTarget, e.currentTarget.dataset.was || e.currentTarget.textContent.trim()));
+
   // Host only: set, change or remove the passcode.
   const secDlg = $('#secDlg'), secInput = $('#secInput'), secErr = $('#secErr');
   function openSec() {
@@ -1942,7 +2047,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passcode }),
     }).then((r) => r.json().then((d) => ({ ok: r.ok, d }))).then(({ ok, d }) => {
       if (!ok) { secErr.textContent = d.error || 'Could not save'; return; }
-      setPasscodeState(d.passcode);
+      setPasscodeState(d.passcode); loadInfo();
       secDlg.close();
       toast(d.passcode ? 'Passcode saved. Other devices must enter it.' : 'Passcode removed');
     }).catch(() => { secErr.textContent = 'Could not save. Is LocalShare still running?'; });
@@ -1953,7 +2058,7 @@ dialog#secDlg::backdrop{background:var(--scrim)}
   $('#secForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const p = secInput.value;
-    if (p.length < 4) { secErr.textContent = 'Use at least 4 characters.'; secInput.focus(); return; }
+    if (p.length < 6) { secErr.textContent = 'Use at least 6 characters.'; secInput.focus(); return; }
     savePasscode(p);
   });
   $('#secRemove').addEventListener('click', () => savePasscode(null));

@@ -7,3 +7,4 @@ dist/*
 LocalShare Files/
 
 node_modules/
+test/.tmp-*
