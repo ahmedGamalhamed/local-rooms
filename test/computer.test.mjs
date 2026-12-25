@@ -47,9 +47,9 @@ function project(files = {}) {
 }
 // Pastes the line the way a person does: into a shell, in the project's folder.
 function paste(line, cwd, shell = 'cmd') {
-  const [exe, args, opt] = !WIN ? ['sh', ['-c', line], {}]
-    : shell === 'typing' ? [process.execPath, ['-e', 'process.stdin.isTTY = true;' + /-e "(.*)"$/.exec(line)[1]], {}]
-    : shell === 'cmd' ? ['cmd.exe', ['/d', '/s', '/c', `"${line}"`], { windowsVerbatimArguments: true }]
+  const [exe, args, opt] = shell === 'typing' ? [process.execPath, ['-e', 'process.stdin.isTTY = true;' + /-e "(.*)"$/.exec(line)[1]], {}]
+    : WIN && shell === 'cmd' ? ['cmd.exe', ['/d', '/s', '/c', `"${line}"`], { windowsVerbatimArguments: true }]
+      : !WIN ? [shell === 'powershell' && fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh', ['-c', line], {}]
       : ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], {}];
   // A shell started by Claude Code has this set, and it would hide a program planted in the folder.
   const env = { ...process.env }; delete env.NoDefaultCurrentDirectoryInExePath;
@@ -68,7 +68,7 @@ async function page({ level = 'ask', files, shell, allow = true, base = far, dir
   const c = base === far ? { Cookie: cookie } : {};
   const made = await post(base, 'line', { level, base }, { ...c, ...(key ? { 'X-Computer': key } : {}) });
   assert.equal(made.status, 200);
-  const P = { dir, key: made.body.key, line: made.body.line, items: new Map(), state: null, headers: { ...c, 'X-Computer': made.body.key } };
+  const P = { dir, key: made.body.key, line: made.body.line, lineSh: made.body.lineSh, items: new Map(), state: null, headers: { ...c, 'X-Computer': made.body.key } };
   P.act = (what, body = {}) => post(base, what, body, P.headers);
   const r = await fetch(base + '/api/computer/events', { headers: P.headers });
   (async () => {
@@ -84,7 +84,7 @@ async function page({ level = 'ask', files, shell, allow = true, base = far, dir
       }
     }
   })().catch(() => {});
-  P.worker = paste(P.line, dir, shell);
+  P.worker = paste(WIN || shell === 'typing' ? P.line : P.lineSh, dir, shell);
   await until('the worker to connect', () => P.state?.connected || (P.worker.gone && assert.fail(P.worker.said)));
   if (allow) await post(server.base, 'allow', { id: P.state.id, allow: true });
   P.all = () => [...P.items.values()];
@@ -98,7 +98,7 @@ async function page({ level = 'ask', files, shell, allow = true, base = far, dir
   return P;
 }
 
-test('the pasted line connects, in both Windows shells, and says what Claude may do', async () => {
+test('the pasted line connects, in both shells of Windows or in sh and bash, and says what Claude may do', async () => {
   const [a, b] = await Promise.all([page(), page({ shell: 'powershell', level: 'look' })]);
   for (const p of [a, b]) assert.equal(p.state.folder, p.dir);
   assert.match(a.worker.said, /asks before it changes a file or runs a command/);
@@ -467,6 +467,28 @@ test('the host starts even when an old chat can not be deleted', { skip: !WIN },
     assert.equal((await fetch(again.base + '/api/session')).status, 200);
     await again.stop();
   } finally { hold.kill(); await new Promise((r) => hold.on('exit', r)); }
+});
+
+test('on Linux and Macs, a file that may be run counts as one that runs by itself, and the key is not on the command line', { skip: WIN }, async () => {
+  const p = await page({ level: 'edit', files: { deploy: '#!/bin/sh\necho 1\n', notes: 'x\n' } });
+  fs.chmodSync(path.join(p.dir, 'deploy'), 0o755);
+  assert.match((await p.claude(['write_file', { path: 'notes', content: 'y\n' }]))[0], /Changed/);
+  await p.start([['write_file', { path: 'deploy', content: '#!/bin/sh\necho 2\n' }]]);
+  await p.answer({ yes: false });
+  assert.match((await p.end()).results[0], /said no/);
+  assert.equal(fs.statSync(path.join(p.dir, 'deploy')).mode & 0o111, 0o111);
+  assert.doesNotMatch(execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).split('\n').filter((l) => /run\.js/.test(l)).join('\n'), /k=/);
+  assert.doesNotMatch(p.lineSh.slice(p.lineSh.indexOf(' node ')), /run\.js|k=/, 'the address goes in the environment');
+  assert.match((await p.claude(['read_file', { path: 'deploy' }]))[0], /echo 1/);
+});
+
+test('a command and everything it started end together', { skip: WIN }, async () => {
+  const p = await page({ level: 'all' });
+  await p.claude(['run_command', { command: 'sleep 4321 & sleep 4321 & wait', background: true }]);
+  const count = () => execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).split('\n').filter((l) => l.trim() === 'sleep 4321').length;
+  await until('it to run', () => count() === 2);
+  await p.act('end', { job: p.all().find((x) => x.live).job });
+  await until('all of it to end', () => count() === 0);
 });
 
 test('text in .git can not pass for LocalShare or the person', async () => {

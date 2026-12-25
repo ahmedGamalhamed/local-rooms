@@ -2,6 +2,22 @@
 
 Where the work stands. How the project works is in [PROJECT.md](PROJECT.md).
 
+## 2026-12-25: Linux
+
+Built in the local app, on a Windows PC. **Not yet run on a real Linux**: this PC has none. The workflow
+`.github/workflows/linux.yml` runs every test on Ubuntu and builds the Linux program, once it is pushed.
+
+- Hosting on Linux, with `build.sh` for a program that needs no Node, start at sign-in on a desktop, and a systemd unit in the README.
+- The other computer can be Linux or a Mac: every line to paste comes in two kinds, **Copy for Windows** and **Copy for Linux or Mac**.
+  The second needs git, Perl, and curl or wget. Checked in bash and dash on Windows. zsh runs only in the workflow, and a Mac not at all.
+- On a Linux computer with several users, only the one who started LocalShare is the host.
+- An independent security review found 15 problems, and the tests found one more. All are fixed. Three were in the Windows version too:
+  long Arabic names got their ending twice, a `take` that failed while changing commits was not undone, and `latest` could save a `.bashrc`.
+  The fixes were not reviewed a second time.
+- Chosen without asking: the Linux program is not in git (over GitHub's limit of 100 MB), and root does not count as the host.
+- Seen once, with all suites running at the same time: a `take` on Windows said it could not reach LocalShare. It did not come back in
+  reruns or in 360 connections under load, and the cause is not known.
+
 ## 2026-12-24: Claude on a computer without internet
 
 Built in the local app. Design: [2026-12-24-claude-on-an-offline-computer-design.md](superpowers/specs/2026-12-24-claude-on-an-offline-computer-design.md).
@@ -24,7 +40,6 @@ The other PC uses the web page only (rule in `CLAUDE.md`). Built in the local ap
 - **Unfinished work** (paperclip menu) and **Take over** (on the file) give one line to paste into PowerShell. That PC needs git, nothing of ours.
 - **Copy for PowerShell** in the Agent dialog now copies one line too.
 - Tested on one PC, over its network address with the passcode on. Not yet tried between two real computers.
-- On a Mac or Linux without LocalShare, handing over still goes through an agent.
 
 ## 2026-12-24: moving between machines
 

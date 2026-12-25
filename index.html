@@ -600,7 +600,7 @@ body.cl #roomList .room.active{background:none;color:var(--text);font-weight:400
     </div>
     <p class="hint">Only this computer can change this. It never needs the passcode itself.</p>
     <div class="startsec" id="startSec" hidden>
-      <label class="showpw"><input type="checkbox" id="startChk"> Start LocalShare when I sign in to Windows</label>
+      <label class="showpw"><input type="checkbox" id="startChk"> <span id="startText"></span></label>
       <p class="hint" id="startHint"></p>
     </div>
     <div class="startsec" id="clUse" hidden>
@@ -628,8 +628,9 @@ body.cl #roomList .room.active{background:none;color:var(--text);font-weight:400
   <p class="hint">Save it on the agent’s computer as <code>.claude/skills/localshare/SKILL.md</code> in your user folder.</p>
   <a class="btn" id="agentSkill" download="SKILL.md"><svg class="i sm"><use href="#i-download"/></svg>Download SKILL.md</a>
   <h3>Or use it yourself, from a terminal</h3>
-  <p class="hint">On a Windows computer without LocalShare, paste this line into PowerShell. Until you close that window, <code>npm test | lsend <span id="termRoom"></span></code> sends what a command prints, and <code>lget <span id="termRoom2"></span></code> gets the newest message or file. The line works for an hour.</p>
+  <p class="hint">On a computer without LocalShare, paste one of these lines into PowerShell or a terminal. Until you close that window, <code>npm test | lsend <span id="termRoom"></span></code> sends what a command prints, and <code>lget <span id="termRoom2"></span></code> gets the newest message or file. The line works for an hour.</p>
   <button class="btn" type="button" id="termCopy" disabled><svg class="i sm"><use href="#i-copy"/></svg><span>Copy for PowerShell</span></button>
+  <button class="btn" type="button" id="termCopySh" disabled><svg class="i sm"><use href="#i-copy"/></svg><span>Copy for Linux or Mac</span></button>
   <div class="agentnote" id="agentKeyNote" hidden>All of these contain a key that opens every room here, so give them only to agents you trust. Changing the passcode or resetting the key cuts every agent off.
     <button class="btn" type="button" id="agentReset" hidden>Reset agent key</button></div>
 </dialog>
@@ -639,14 +640,15 @@ body.cl #roomList .room.active{background:none;color:var(--text);font-weight:400
   <p class="secstate" id="workAbout"></p>
   <label id="workBriefRow">What is done, and what is next<textarea id="workBrief" class="field" rows="3" placeholder="Login form done. Next: error messages."></textarea></label>
   <ol>
-    <li>On the computer with the project, open PowerShell in the project’s folder.</li>
-    <li>Copy this line and paste it there.
-      <button class="btn primary wide" type="button" id="workCopy" disabled><svg class="i sm"><use href="#i-copy"/></svg><span>Copy the line</span></button></li>
+    <li>On the computer with the project, open a terminal in the project’s folder. On Windows, that is PowerShell.</li>
+    <li id="workLines">Copy the line for that computer and paste it there.
+      <button class="btn wide" type="button" id="workCopy" disabled><svg class="i sm"><use href="#i-copy"/></svg><span>Copy for Windows</span></button>
+      <button class="btn wide" type="button" id="workCopySh" disabled><svg class="i sm"><use href="#i-copy"/></svg><span>Copy for Linux or Mac</span></button></li>
     <li id="workThen"></li>
   </ol>
   <div class="formerr" id="workErr" role="alert"></div>
-  <p class="hint">Needs git and Windows, nothing else. On a Mac or Linux, ask an agent to do it: see <b>Agent</b> at the top.</p>
-  <p class="hint" id="workKey" hidden>The line works for an hour and lets that PowerShell window into every room here, so don’t share it.</p>
+  <p class="hint">Needs git there, nothing else. On Linux or a Mac, use bash or zsh (in another shell, type <code>bash</code> first).</p>
+  <p class="hint" id="workKey" hidden>The line works for an hour and lets that terminal window into every room here, so don’t share it.</p>
 </dialog>
 
 <dialog id="clDlg" aria-labelledby="clDlgTitle">
@@ -2296,8 +2298,8 @@ body.cl #roomList .room.active{background:none;color:var(--text);font-weight:400
     $('#agentCmd span').textContent = 'claude mcp add --transport http --scope user localshare ' + base + '/api/mcp'
       + (agentKey ? ' --header "Authorization: Bearer ' + agentKey + '"' : '');
     $('#agentSkill').href = '/api/agent-skill?' + q;
-    $('#agentCopy').disabled = $('#termCopy').disabled = true;
-    getPasteLine(base).then(() => { if (base === agentBase()) $('#termCopy').disabled = false; }).catch(() => {});
+    $('#agentCopy').disabled = $('#termCopy').disabled = $('#termCopySh').disabled = true;
+    getPasteLine(base).then(() => { if (base === agentBase()) $('#termCopy').disabled = $('#termCopySh').disabled = false; }).catch(() => {});
     fetch('/api/agent.txt?room=' + encodeURIComponent(room) + '&' + q).then((r) => { if (!r.ok) throw 0; return r.text(); }).then((t) => {
       if (base !== agentBase()) return;
       agentGuide = t; $('#agentText').textContent = t; $('#agentCopy').disabled = false;
@@ -2331,16 +2333,22 @@ body.cl #roomList .room.active{background:none;color:var(--text);font-weight:400
     });
   }
   $('#termCopy').addEventListener('click', (e) => copyFrom(e.currentTarget, pasteLine));
+  $('#termCopySh').addEventListener('click', (e) => copyFrom(e.currentTarget, pasteLineSh));
   $('#agentCopy').addEventListener('click', (e) => copyFrom(e.currentTarget, agentGuide));
   $('#agentCmd').addEventListener('click', (e) => copyFrom(e.currentTarget, e.currentTarget.dataset.was || e.currentTarget.textContent.trim()));
   $('#agentMcp').addEventListener('click', (e) => copyFrom(e.currentTarget, e.currentTarget.dataset.was || e.currentTarget.textContent.trim()));
 
-  // Handing work over: a page can't run git, so it gives one line to paste into PowerShell.
-  let pasteLine = '', pasteTimer = null, workFile = '';
+  // Handing work over: a page can't run git, so it gives one line to paste into PowerShell, or into a terminal on Linux or a Mac.
+  let pasteLine = '', pasteLineSh = '', pasteTimer = null, workFile = '';
   function getPasteLine(base) {
     return fetch('/api/terminal-link?base=' + encodeURIComponent(base)).then((r) => { if (!r.ok) throw 0; return r.json(); })
-      .then((d) => { pasteLine = 'irm ' + psText(d.url) + ' | iex'; });
+      .then((d) => {
+        pasteLine = 'irm ' + psText(d.url) + ' | iex';
+        // The address goes to curl or wget by "echo", because everyone on a Linux computer can read a program's command line.
+        pasteLineSh = 'eval "$(u=' + shText(d.sh) + '; t=$(echo "url=$u" | curl -qfsS --noproxy \'*\' -K - 2>/dev/null) || t=$(echo "$u" | wget -qO- --no-proxy -i -) || t=\'echo "Could not reach LocalShare. This needs curl or wget."; false\'; printf "%s\\n" "$t")"';
+      });
   }
+  function shText(s) { return "'" + s.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/'/g, "'\\''") + "'"; }
   // Text as PowerShell reads it, on one line. PowerShell also ends a text at a curly quote.
   function psText(s) {
     const lines = s.trim().split(/\r?\n/).map((l) => "'" + l.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/['\u2018-\u201b]/g, '$&$&') + "'");
@@ -2357,18 +2365,24 @@ body.cl #roomList .room.active{background:none;color:var(--text);font-weight:400
     $('#workThen').textContent = give ? 'It appears in this room. On the other computer, click Take over on it.'
       : 'It shows what would change and asks before it changes anything.';
     $('#workKey').hidden = !hasPasscode;
-    const fresh = () => getPasteLine(location.origin).then(() => { $('#workErr').textContent = ''; $('#workCopy').disabled = false; })
-      .catch(() => { $('#workCopy').disabled = true; $('#workErr').textContent = 'Could not reach LocalShare. Close this and try again.'; });
-    $('#workErr').textContent = ''; $('#workCopy').disabled = true; fresh();
+    const ready = (yes) => { $('#workCopy').disabled = $('#workCopySh').disabled = !yes; };
+    const fresh = () => getPasteLine(location.origin).then(() => { $('#workErr').textContent = ''; ready(true); })
+      .catch(() => { ready(false); $('#workErr').textContent = 'Could not reach LocalShare. Close this and try again.'; });
+    $('#workErr').textContent = ''; ready(false); fresh();
     clearInterval(pasteTimer); pasteTimer = setInterval(fresh, 30 * 60 * 1000);
     if (workDlg.showModal) workDlg.showModal(); else workDlg.setAttribute('open', '');
     if (give) workBrief.focus();
   }
-  $('#workCopy').addEventListener('click', (e) => {
+  // The one for this kind of computer stands out.
+  const unixHere = /Linux|Mac/.test(navigator.userAgent) && !/Android|iPhone|iPad/.test(navigator.userAgent);
+  $(unixHere ? '#workCopySh' : '#workCopy').classList.add('primary');
+  for (const sh of [false, true]) $(sh ? '#workCopySh' : '#workCopy').addEventListener('click', (e) => {
     if (!workFile && !workBrief.value.trim()) { $('#workErr').textContent = 'Write a few words first, for whoever goes on with it.'; workBrief.focus(); return; }
     $('#workErr').textContent = '';
-    copyFrom(e.currentTarget, pasteLine + '; ' + (workFile ? 'ltake ' + room + ' ' + workFile
-      : 'lhandoff ' + room + ' ' + psText(workBrief.value) + (deleteAfter ? ' -DeleteAfter ' + deleteAfter : '')));
+    const brief = workBrief.value.trim();
+    copyFrom(e.currentTarget, (sh ? pasteLineSh + ' && ' : pasteLine + '; ') + (workFile ? 'ltake ' + room + ' ' + workFile
+      : sh ? 'lhandoff ' + room + (deleteAfter ? ' --delete-after ' + deleteAfter : '') + ' -- ' + brief.split(/\r?\n/).map(shText).join(' ')
+        : 'lhandoff ' + room + ' ' + psText(brief) + (deleteAfter ? ' -DeleteAfter ' + deleteAfter : '')));
   });
   $('#workClose').addEventListener('click', () => workDlg.close());
   workDlg.addEventListener('close', () => clearInterval(pasteTimer));
@@ -2407,12 +2421,15 @@ body.cl #roomList .room.active{background:none;color:var(--text);font-weight:400
   });
   $('#secRemove').addEventListener('click', () => savePasscode(null));
 
-  // Host on Windows only: start LocalShare at sign-in.
+  // Host only, on Windows and Linux desktops: start LocalShare at sign-in.
   function showStartup() {
     $('#startSec').hidden = !startup;
     if (!startup) return;
+    const linux = startup.system === 'Linux';
+    $('#startText').textContent = 'Start LocalShare when I sign in' + (linux ? '' : ' to Windows');
     $('#startChk').checked = startup.on;
-    $('#startHint').textContent = 'It starts minimized on port ' + startup.port + ' and doesn’t open the browser.'
+    $('#startHint').textContent = 'It starts ' + (linux ? 'without a window' : 'minimized') + ' on port ' + startup.port + ' and doesn’t open the browser.'
+      + (linux ? ' To stop it, run “pkill -x LocalShare” in a terminal.' : '')
       + (startup.on ? ' To change the port, start LocalShare on the new one, then untick and tick this again.' : '');
   }
   $('#startChk').addEventListener('change', (e) => {
@@ -2423,7 +2440,7 @@ body.cl #roomList .room.active{background:none;color:var(--text);font-weight:400
     }).then((r) => r.json().then((d) => ({ ok: r.ok, d }))).then(({ ok, d }) => {
       if (!ok) { secErr.textContent = d.error || 'Could not save'; return; }
       startup = d;
-      toast(d.on ? 'LocalShare will start when you sign in to Windows' : 'LocalShare won’t start with Windows');
+      toast(d.on ? 'LocalShare will start when you sign in' : 'LocalShare won’t start when you sign in');
     }).catch(() => { secErr.textContent = 'Could not save. Is LocalShare still running?'; })
       .finally(() => { box.disabled = false; showStartup(); });
   });
@@ -2606,12 +2623,12 @@ body.cl #roomList .room.active{background:none;color:var(--text);font-weight:400
     d.appendChild(el('h3', null, '1. What may Claude do there?'));
     const box = levelPicker('ask'); d.appendChild(box);
     d.appendChild(el('h3', null, '2. Paste one line in the project’s folder'));
-    const b = el('button', 'btn primary wide'); b.type = 'button'; b.appendChild(icon('copy', 'sm')); b.appendChild(el('span', null, 'Copy the line')); d.appendChild(b);
+    const both = lineButtons(); d.append(...both);
     d.appendChild(el('p', 'hint', 'Open a terminal in that folder on the computer Claude should work on, and paste it. The line works for an hour. Closing the terminal stops Claude.'));
-    b.addEventListener('click', () => getLine(box.level(), null, b).then((r) => {
+    both.forEach((b) => b.addEventListener('click', () => getLine(box.level(), null, b).then((r) => {
       if (!d.querySelector('.clwait')) wait('Waiting for the line to run…');
       if (c.key !== r.key) { if (c.stop) c.stop.abort(); c.key = r.key; listenClaude(c); }
-    }).catch(() => {}));
+    }).catch(() => {})));
     d.appendChild(el('p', 'hint', 'What Claude reads there goes through the host to Anthropic. If the computer is cut off from the internet by a rule, check that this is allowed.'));
   }
   function levelPicker(level) {
@@ -2624,21 +2641,29 @@ body.cl #roomList .room.active{background:none;color:var(--text);font-weight:400
     f.level = () => f.querySelector(':checked').value;
     return f;
   }
+  // One for each kind of computer. The one for this kind stands out.
+  function lineButtons() {
+    const lines = {};
+    return [false, true].map((sh) => {
+      const b = el('button', 'btn wide' + (sh === unixHere ? ' primary' : '')); b.type = 'button'; b.style.marginBottom = '10px'; b.sh = sh; b.lines = lines;
+      b.appendChild(icon('copy', 'sm')); b.appendChild(el('span', null, sh ? 'Copy for Linux or Mac' : 'Copy for Windows')); return b;
+    });
+  }
   // Copying must happen inside the click, and the line has to come from the host first. Where the
   // browser is strict about that, a second click copies the line we already have.
   function getLine(level, key, btn) {
-    const have = btn.lines || (btn.lines = {});
-    if (have[level]) { copyFrom(btn, have[level].line); return Promise.resolve(have[level]); }
+    const have = btn.lines, copy = (r) => copyFrom(btn, btn.sh ? r.lineSh : r.line);
+    if (have[level]) { copy(have[level]); return Promise.resolve(have[level]); }
     const same = Object.values(have)[0];
-    return clPost('line', { level, base: location.origin }, key || (same && same.key)).then((r) => { have[level] = r; copyFrom(btn, r.line); return r; }).catch((e) => { toast(e.message); throw e; });
+    return clPost('line', { level, base: location.origin }, key || (same && same.key)).then((r) => { have[level] = r; copy(r); return r; }).catch((e) => { toast(e.message); throw e; });
   }
   function lineDialog(level) {
     const dlg = el('dialog'); dlg.id = 'clDlg'; dlg.dataset.line = '1'; dlg.appendChild(el('h2', null, 'Paste a new line')).style.margin = '0 0 12px';
-    const box = levelPicker(level), b = el('button', 'btn primary wide'), x = el('button', 'btn', 'Done');
-    b.type = x.type = 'button'; b.style.margin = '14px 0 10px'; b.appendChild(icon('copy', 'sm')); b.appendChild(el('span', null, 'Copy the line'));
-    b.addEventListener('click', () => getLine(box.level(), clNow.key, b).catch(() => {}));
+    const box = levelPicker(level), both = lineButtons(), x = el('button', 'btn', 'Done');
+    x.type = 'button'; both[0].style.marginTop = '14px';
+    both.forEach((b) => b.addEventListener('click', () => getLine(box.level(), clNow.key, b).catch(() => {})));
     x.addEventListener('click', () => dlg.close()); dlg.addEventListener('close', () => dlg.remove());
-    dlg.append(box, b, el('p', 'hint', 'Paste it in a terminal in the same folder. The window that is open now stops by itself.'), x);
+    dlg.append(box, ...both, el('p', 'hint', 'Paste it in a terminal in the same folder. The window that is open now stops by itself.'), x);
     document.body.appendChild(dlg); dlg.showModal();
   }
 

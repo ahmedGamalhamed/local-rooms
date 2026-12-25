@@ -1,4 +1,4 @@
-# build output (rebuild with build.ps1); the exe itself is committed
+# build output (build.ps1 on Windows, build.sh on Linux); only the exe is committed
 dist/*
 !dist/LocalShare.exe
 *.blob

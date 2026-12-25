@@ -1,7 +1,7 @@
 'use strict';
 // LocalShare — send messages and files to any device on your LAN through a browser.
 // One computer hosts; everyone else joins with a browser. Zero dependencies.
-// Run with `node server.js` or use the packaged LocalShare.exe.
+// Run with `node server.js` or use the packaged program (LocalShare.exe on Windows).
 
 const http = require('node:http');
 const fs = require('node:fs');
@@ -20,6 +20,7 @@ const DISCOVERY_PORT = 41780;
 
 // `node server.js pull …` (or `LocalShare.exe pull …`) and the other commands talk to a running
 // LocalShare instead of starting one. See "commands" at the bottom.
+if (process.platform !== 'win32') process.title = 'LocalShare'; // everyone on a Linux computer can read a command line, and ours can hold a passcode or key
 const COMMANDS = { pull: runPull, send: runSend, latest: runLatest, handoff: runHandoff, take: runTake };
 if (Object.hasOwn(COMMANDS, process.argv[2] || '')) {
   COMMANDS[process.argv[2]](process.argv.slice(3)).then(
@@ -41,8 +42,10 @@ const DEFAULT_PORT = 8971;
 const PORT_GIVEN = argVal('--port') || process.env.PORT;
 const NO_OPEN = argv.includes('--no-open');
 
-fs.mkdirSync(CHAT_DIR, { recursive: true });
-if (process.platform === 'win32') exec(`attrib +h "${CHAT_DIR}"`, () => {});
+// On Linux and Macs, only the person who started it can look into these folders. Everyone else goes through the passcode.
+fs.mkdirSync(CHAT_DIR, { recursive: true, mode: 0o700 });
+if (process.platform !== 'win32') for (const d of [DATA_DIR, CHAT_DIR]) fs.chmodSync(d, 0o700); // also when they were copied here
+else exec(`attrib +h "${CHAT_DIR}"`, () => {});
 
 const DEFAULT_ROOM = 'general';
 const PAGE = 200; // messages sent when opening a room; older ones load on demand
@@ -59,6 +62,10 @@ function cleanRoom(n) {
 
 // Cutting text can split an emoji, and half of one makes encodeURIComponent throw.
 function whole(s) { return String(s).toWellFormed(); }
+
+// To compare file names: on most Linux disks, a.txt and A.txt are two files.
+const CASELESS = fs.existsSync(CHAT_DIR.replace(/\.chat$/, '.CHAT')); // it goes by the disk, not the system
+function fold(name) { return CASELESS ? name.toLowerCase() : name; }
 
 const rooms = new Map(); // name -> { name, events, file, dir }
 
@@ -167,8 +174,8 @@ async function removeEvents(r, evs) {
     try {
       const fp = ev.type !== 'msg' && sharedPath([r.name, ev.name]);
       // A name can be used again once its file is gone. Then the file belongs to the newer message.
-      const taken = fp && (busy.has(fp.toLowerCase())
-        || r.events.some((e) => e.id > ev.id && e.type !== 'msg' && e.name.toLowerCase() === ev.name.toLowerCase()));
+      const taken = fp && (busy.has(fold(fp))
+        || r.events.some((e) => e.id > ev.id && e.type !== 'msg' && fold(e.name) === fold(ev.name)));
       if (fp && !taken) await fs.promises.rm(fp, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
       gone.add(ev);
     } catch { failed++; } finally { deleting.delete(ev); } // failed: open in another program
@@ -190,11 +197,11 @@ async function removeEvents(r, evs) {
   return failed;
 }
 
-// Files and folders being written now, by path in lower case.
+// Files and folders being written now, by path as fold() gives it.
 const busy = new Map();
 const sealed = new Set(); // folders being shared: nothing more goes in
 function hold(p) {
-  const k = p.toLowerCase();
+  const k = fold(p);
   busy.set(k, (busy.get(k) || 0) + 1);
   return () => { const n = busy.get(k) - 1; if (n) busy.set(k, n); else busy.delete(k); };
 }
@@ -237,7 +244,7 @@ async function handleDelete(req, res, url) {
 
 // ---------- helpers ----------
 function send(res, status, body, type) {
-  res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+  res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(body) }); // so a lost connection shows
   res.end(body);
 }
 const json = (res, status, obj) => send(res, status, JSON.stringify(obj), 'application/json; charset=utf-8');
@@ -279,9 +286,13 @@ function sanitizeFilename(name) {
   if (/^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i.test(name)) name = '_' + name;
   // A .git folder from someone else can run commands the next time git is used there.
   if (/^(\.git|git~\d+)$/i.test(name.replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g, ''))) name = '_' + name;
-  if (name.length > 180) {
-    const ext = path.extname(name).slice(0, 20);
-    name = name.slice(0, 180 - ext.length) + ext;
+  // Linux allows 255 bytes, and a letter outside English takes two to four. This leaves room for " (1)".
+  const bytes = process.platform === 'win32' ? Infinity : 230;
+  if (name.length > 180 || Buffer.byteLength(name) > bytes) {
+    const end = path.extname(name), ext = end.slice(0, 20);
+    let stem = name.slice(0, name.length - end.length).slice(0, 180 - ext.length);
+    while (stem && Buffer.byteLength(stem + ext) > bytes) stem = stem.slice(0, -1);
+    name = (stem + ext).replace(/[.\s]+$/, '');
   }
   return whole(name);
 }
@@ -333,7 +344,7 @@ const CONFIG_FILE = path.join(CHAT_DIR, 'config.json');
 let config = {};
 try { config = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8')) || {}; } catch { /* first run */ }
 if (!config.secret) config.secret = crypto.randomBytes(32).toString('hex');
-function saveConfig() { fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2), { mode: 0o600 }); }
+function saveConfig() { fs.writeFileSync(CONFIG_FILE, JSON.stringify(config, null, 2), { mode: 0o600 }); fs.chmodSync(CONFIG_FILE, 0o600); }
 saveConfig();
 
 const MIN_PASS = 6;
@@ -386,7 +397,50 @@ function isHost(req) {
   const a = req.socket.remoteAddress || '';
   const local = a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
   const name = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
-  return local && (name === 'localhost' || name === '127.0.0.1' || name === '[::1]');
+  return local && (name === 'localhost' || name === '127.0.0.1' || name === '[::1]') && sameUser(req.socket);
+}
+// Several people can be signed in to one Linux computer, and all of them reach its localhost. Only
+// the one who started LocalShare is the host, so ask Linux whose connection this is. Root doesn't
+// count: a program of root's that passes on connections from the network would make anyone the host.
+function sameUser(socket) {
+  if (onePerson()) return true;
+  if (socket.lsSameUser === undefined) {
+    const rows = tcpRows();
+    socket.lsSameUser = !rows || myUserIds().includes(connectionUser(rows, socket));
+  }
+  return socket.lsSameUser;
+}
+// Where this question makes no sense or can't be answered. In WSL, Windows makes the connections, as root or unseen.
+function onePerson() { return process.platform !== 'linux' || os.endianness() !== 'LE' || /microsoft/i.test(os.release()); }
+function myUserIds() { return [process.getuid(), ...(process.getuid() === 0 && process.env.SUDO_UID ? [Number(process.env.SUDO_UID)] : [])]; }
+// Linux's list of connections, each as [number, local, remote, state, queues, timer, retransmits, uid, timeout, inode…].
+// Null when this Linux has no such list. One that is there and can't be read counts as empty.
+function tcpRows() {
+  const rows = [];
+  let any = false;
+  for (const f of ['/proc/net/tcp', '/proc/net/tcp6']) {
+    try { rows.push(...fs.readFileSync(f, 'utf8').split('\n').slice(1).map((l) => l.trim().split(/\s+/)).filter((r) => r.length > 9)); any = true; } catch (e) { any ||= e.code !== 'ENOENT'; }
+  }
+  return any ? rows : null;
+}
+// The user id behind the other end of a local connection, or -1. Linux shows a connection whose
+// program has let go of it as one of root's, but without an inode.
+function connectionUser(rows, { remoteAddress, remotePort, localAddress, localPort }) {
+  const hex = (n, size) => Number(n).toString(16).toUpperCase().padStart(size, '0');
+  const ends = (ip, port) => { // as the IPv4 and the IPv6 list write it
+    const v4 = ip.replace(/^::ffff:/, '').split('.').reverse().map((n) => hex(n, 2)).join('');
+    return (ip === '::1' ? ['0'.repeat(24) + '01000000'] : [v4, '0000000000000000FFFF0000' + v4]).map((x) => x + ':' + hex(port, 4));
+  };
+  const from = ends(remoteAddress, remotePort), to = ends(localAddress, localPort);
+  const row = rows.find((r) => from.includes(r[1]) && to.includes(r[2]) && r[9] !== '0');
+  return row ? Number(row[7]) : -1;
+}
+// Whether what answers on this port of this computer was started by the same person.
+function myPort(port) {
+  const rows = onePerson() ? null : tcpRows();
+  if (!rows) return true;
+  const end = ':' + Number(port).toString(16).toUpperCase().padStart(4, '0'), there = rows.filter((r) => r[3] === '0A' && r[1].endsWith(end));
+  return there.length > 0 && there.every((r) => myUserIds().includes(Number(r[7])));
 }
 // Browsers send Origin with every POST. Refuse ones made by other websites, so a
 // page the host visits can't post messages or change the passcode behind their back.
@@ -493,32 +547,56 @@ function handleResetAgentKey(req, res) {
   json(res, 200, { agentKey: agentKey() });
 }
 
-// ---------- start with Windows ----------
-// A shortcut in the user's Startup folder runs LocalShare minimized at sign-in, on the
-// port it uses now (so it doesn't stop to ask) and without opening the browser.
-// config.startup remembers which copy and port the shortcut was made for, so a moved
-// exe, or another copy with its own data folder, reads as off.
-const STARTUP_LNK = process.platform === 'win32' && process.env.APPDATA
-  ? path.join(process.env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'LocalShare.lnk')
-  : null;
+// ---------- start at sign-in ----------
+// Runs LocalShare when the user signs in, on the port it uses now (so it doesn't stop to ask) and
+// without opening the browser. On Windows, a shortcut in the Startup folder runs it minimized. On a
+// Linux desktop, a file in ~/.config/autostart runs it without a window.
+// config.startup remembers which copy and port the file was made for, so a moved
+// program, or another copy with its own data folder, reads as off.
+const STARTUP_FILE = startupFile();
 const SCRIPT = sea ? '' : path.resolve(process.argv[1]);
+function startupFile() {
+  const env = process.env;
+  if (process.platform === 'win32') return env.APPDATA ? path.join(env.APPDATA, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'LocalShare.lnk') : null;
+  if (process.platform !== 'linux') return null;
+  const file = path.join(path.isAbsolute(env.XDG_CONFIG_HOME || '') ? env.XDG_CONFIG_HOME : path.join(os.homedir(), '.config'), 'autostart', 'localshare.desktop');
+  return hasDesktop() || env.XDG_CURRENT_DESKTOP || fs.existsSync(file) ? file : null; // a server has no sign-in to start at
+}
+function hasDesktop() { return !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY); }
 function startupState() {
   const s = config.startup;
-  const on = !!STARTUP_LNK && !!s && s.target === process.execPath && s.script === SCRIPT && fs.existsSync(STARTUP_LNK);
-  return { on, port: on ? s.port : PORT };
+  let on = !!STARTUP_FILE && !!s && s.target === process.execPath && s.script === SCRIPT && fs.existsSync(STARTUP_FILE);
+  // Linux desktops switch an entry off by writing into it.
+  if (on && process.platform === 'linux') try { on = !/^\s*(Hidden\s*=\s*true|X-GNOME-Autostart-enabled\s*=\s*false)\s*$/mi.test(fs.readFileSync(STARTUP_FILE, 'utf8')); } catch { on = false; }
+  return { on, port: on ? s.port : PORT, system: process.platform === 'win32' ? 'Windows' : 'Linux' };
+}
+const startupArgs = () => (SCRIPT ? [SCRIPT] : []).concat('--port', String(PORT), '--no-open');
+
+// A .desktop file. In Exec, each word goes in quotes, then the line is escaped once more, like any text in it.
+function desktopEntry(words, dir) {
+  if ([...words, dir].some((w) => /[\u0000-\u001f]/.test(w))) throw new Error('A folder name on the way to LocalShare has a character that can not be used here');
+  const text = (v) => v.replace(/\\/g, '\\\\');
+  const word = (w) => '"' + w.replace(/["`$\\]/g, '\\$&').replace(/%/g, '%%') + '"';
+  return ['[Desktop Entry]', 'Type=Application', 'Name=LocalShare', 'Comment=Chat rooms and files for this network',
+    'Exec=' + text(words.map(word).join(' ')), 'Path=' + text(dir), 'Terminal=false', 'X-GNOME-Autostart-enabled=true', ''].join('\n');
 }
 
 function setStartup(on) {
+  const done = () => { config.startup = { target: process.execPath, script: SCRIPT, port: PORT }; saveConfig(); };
   if (!on) {
-    fs.rmSync(STARTUP_LNK, { force: true });
+    fs.rmSync(STARTUP_FILE, { force: true });
     delete config.startup; saveConfig();
     return Promise.resolve();
   }
-  fs.mkdirSync(path.dirname(STARTUP_LNK), { recursive: true });
+  fs.mkdirSync(path.dirname(STARTUP_FILE), { recursive: true });
+  if (process.platform === 'linux') {
+    fs.writeFileSync(STARTUP_FILE, desktopEntry([process.execPath, ...startupArgs()], BASE_DIR));
+    return Promise.resolve(done());
+  }
   const q = (s) => "'" + String(s).replace(/'/g, "''") + "'";
-  const args = (SCRIPT ? [`"${SCRIPT}"`] : []).concat('--port', String(PORT), '--no-open').join(' ');
+  const args = startupArgs().map((x) => (x === SCRIPT ? `"${x}"` : x)).join(' ');
   const script = [
-    `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(STARTUP_LNK)})`,
+    `$s = (New-Object -ComObject WScript.Shell).CreateShortcut(${q(STARTUP_FILE)})`,
     `$s.TargetPath = ${q(process.execPath)}`,
     `$s.Arguments = ${q(args)}`,
     `$s.WorkingDirectory = ${q(BASE_DIR)}`,
@@ -532,8 +610,8 @@ function setStartup(on) {
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
       { windowsHide: true },
       (err, stdout, stderr) => {
-        if (err || !fs.existsSync(STARTUP_LNK)) return reject(new Error(stderr || (err && err.message) || 'Shortcut not created'));
-        config.startup = { target: process.execPath, script: SCRIPT, port: PORT }; saveConfig();
+        if (err || !fs.existsSync(STARTUP_FILE)) return reject(new Error(stderr || (err && err.message) || 'Shortcut not created'));
+        done();
         resolve();
       });
   });
@@ -541,17 +619,15 @@ function setStartup(on) {
 
 async function handleSetStartup(req, res) {
   if (!isHost(req)) return json(res, 403, { error: 'Only the host computer can change this' });
-  if (!STARTUP_LNK) return json(res, 400, { error: 'Only available on Windows' });
+  if (!STARTUP_FILE) return json(res, 400, { error: 'Only available on Windows and on a Linux desktop' });
   let body;
   try { body = await readJson(req); } catch (e) { return badBody(res, e); }
   try { await setStartup(!!body.on); } catch (e) {
-    console.error('  Could not change start with Windows: ' + e.message.trim());
+    console.error('  Could not change the start at sign-in: ' + e.message.trim());
     return json(res, 500, { error: 'Could not change this setting' });
   }
   const st = startupState();
-  console.log(st.on
-    ? `  LocalShare will start (minimized) when you sign in to Windows, on port ${st.port}.`
-    : '  LocalShare will no longer start with Windows.');
+  console.log(st.on ? `  LocalShare will start when you sign in, on port ${st.port}.` : '  LocalShare will no longer start when you sign in.');
   json(res, 200, st);
 }
 
@@ -611,7 +687,7 @@ function cleanRelPath(p) {
 }
 
 // Once a folder is in the chat, nobody can change what is in it.
-const isShared = (r, name) => r.events.some((e) => e.type !== 'msg' && e.name.toLowerCase() === name.toLowerCase());
+const isShared = (r, name) => r.events.some((e) => e.type !== 'msg' && fold(e.name) === fold(name));
 // The folder's name as it is on the disk, or null. Windows also answers to short names, such as IMPORT~1.
 function realFolder(r, name) {
   try {
@@ -623,7 +699,7 @@ function realFolder(r, name) {
 function openFolder(r, name) {
   const real = name && realFolder(r, name);
   const dir = real && path.join(r.dir, real);
-  return dir && !isShared(r, real) && !sealed.has(dir.toLowerCase()) ? dir : null;
+  return dir && !isShared(r, real) && !sealed.has(fold(dir)) ? dir : null;
 }
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 
@@ -779,7 +855,7 @@ async function handleFolderDone(req, res) {
   const fdir = openFolder(r, folder);
   if (!fdir) return json(res, 409, { error: 'Already shared' });
   if (!expiry(body.delete_after)) return json(res, 400, { error: BAD_EXPIRY });
-  const key = fdir.toLowerCase();
+  const key = fold(fdir);
   sealed.add(key);
   try {
     // An upload that just failed can take a moment to end.
@@ -1684,7 +1760,7 @@ function ltake {
     $raw = LsList 'diff', '--cached', '--raw', '--no-renames', '-z', $base
     $env:GIT_INDEX_FILE = $wasIndex
     $files = @(for ($i = 0; $i + 1 -lt $raw.Count; $i += 2) { $w = $raw[$i].Split(' '); [pscustomobject]@{ Mode = $w[1]; Kind = $w[4].Substring(0, 1); Name = $raw[$i + 1] } })
-    $ignored = @(for ($i = 0; $i -lt $files.Count; $i += 100) { (LsTry (@('check-ignore', '--') + @($files[$i..[Math]::Min($i + 99, $files.Count - 1)].Name))) -split [char]10 })
+    $ignored = @(for ($i = 0; $i -lt $files.Count; $i += 100) { (LsTry (@('check-ignore', '--') + @($files[$i..[Math]::Min($i + 99, $files.Count - 1)].Name | ForEach-Object { "./$_" }))) -split [char]10 | ForEach-Object { $_ -replace '^\./', '' } })
 
     # A folder here can be a link to another place, as pnpm makes in node_modules.
     foreach ($f in $files) {
@@ -1733,8 +1809,8 @@ function ltake {
     if ($answer -notmatch '^\s*y(es)?\s*$') { Write-Host 'Nothing was changed.'; return }
     & $check
 
-    if ($branch) { [void](LsGit 'switch', '--quiet', '-c', $branch, $base) }
     try {
+      if ($branch) { [void](LsGit 'switch', '--quiet', '-c', $branch, $base) }
       [void](LsGit 'apply', '--index', '--whitespace=nowarn', $patch)
       [void](LsGit 'reset', '--quiet')
     } catch {
@@ -1744,7 +1820,10 @@ function ltake {
       foreach ($f in $files) { if ($f.Kind -eq 'A' -and (Test-Path -LiteralPath "$LsRoot/$($f.Name)" -PathType Leaf)) { Remove-Item -LiteralPath "$LsRoot/$($f.Name)" -Force } }
       if ($branch) {
         if ($onBranch) { [void](LsGit 'switch', '--quiet', $onBranch) } else { [void](LsGit 'switch', '--quiet', '--detach', $now) }
-        [void](LsGit 'branch', '--quiet', '-D', $branch)
+        if (LsTry 'rev-parse', '--verify', '-q', "refs/heads/$branch") { [void](LsGit 'branch', '--quiet', '-D', $branch) }
+        # A switch that stopped halfway leaves files of the other commit.
+        $theirs = New-Object 'Collections.Generic.HashSet[string]' (, [string[]](LsList 'ls-tree', '-r', '-z', '--name-only', $base))
+        foreach ($f in LsList 'ls-files', '--others', '--exclude-standard', '-z') { if ($theirs.Contains($f)) { Remove-Item -LiteralPath "$LsRoot/$f" -Force } }
       }
       throw "Everything is as it was. $why"
     }
@@ -1757,6 +1836,366 @@ function ltake {
     .replace('@RUNSITSELF@', () => q(net(runsItselfPattern())))
     .replace('@KINDS@', () => secretKinds().map(([name, re]) => `    , @(${q(name)}, ${q(net(re))})`).join('\n'))
     .replace('@HOWTAKE@', () => q(howToTake()));
+}
+
+// The same for a terminal on Linux or a Mac: lsend, lget, lhandoff and ltake, for a person on a
+// computer without LocalShare. They are one Perl program, because git brings Perl with it nearly
+// everywhere, and it can do what plain sh can't: the same patterns, and any bytes in a name.
+// The program and its key go to Perl in the environment, not on its command line, which every
+// user of that computer can read. It has no comments outside the quotes: zsh would run them.
+function terminalShell(base) {
+  const sh = (s) => "'" + s.replace(/'/g, "'\\''") + "'";
+  const q = (s) => "'" + String(s).replace(/['\\]/g, '\\$&') + "'";
+  const net = (re) => (re.flags.includes('i') ? '(?i:' : '(?-i:') + re.source + ')';
+  const [notSecret, ...secret] = secretNames();
+  const program = shellProgram()
+    .replace('@BASE@', () => q(base)).replace('@KEY@', () => q(agentKey() || ''))
+    .replace('@NAMES@', () => '(' + [net(notSecret), secret.map(net).join('|'), net(runsItselfPattern())].map(q).join(', ') + ')')
+    .replace('@KINDS@', () => '(' + secretKinds().map(([name, re]) => `[${q(name)}, ${q(net(re))}]`).join(', ') + ')')
+    .replace('@HOWTAKE@', () => q(howToTake()));
+  return `: 'LocalShare in this terminal window.
+  lsend work notes.txt      send a file to the room "work"
+  npm test | lsend work     send what a command prints
+  lget work                 print the newest message, or save the newest file here
+  lhandoff work "what is done, what is next"    hand over the uncommitted work of the git project you are in
+  ltake work                look at the work handed over, and apply it if you agree'
+localshare_run() { PERL_UNICODE=0 PERL5OPT= LOCALSHARE_RUN=${sh(program)} perl -e 'my $p = delete $ENV{LOCALSHARE_RUN}; eval $p; if ($@) { print STDERR $@; exit 1 }' -- "$@"; }
+lsend() { localshare_run send "$@"; }
+lget() { localshare_run get "$@"; }
+lhandoff() { localshare_run handoff "$@"; }
+ltake() { localshare_run take "$@"; }
+command -v perl >/dev/null || { echo 'LocalShare needs perl here. Install it with your package manager, for example: sudo apt install perl'; false; }
+`;
+}
+function shellProgram() {
+  return String.raw`
+use strict; use warnings; no warnings qw(once);
+use IO::Socket::INET; use POSIX (); use File::Path (); use Cwd ();
+my ($BASE, $KEY) = (@BASE@, @KEY@);
+my ($NOT_SECRET, $SECRET_FILE, $RUNS_ITSELF) = map { qr/$_/ } @NAMES@;
+my @KINDS = map { [$_->[0], qr/$_->[1]/a] } @KINDS@;
+my ($ROOT, $REAL, $SCRATCH, $HOOKS, $INDEX) = (".", "", "", "none", "");
+binmode $_ for *STDIN, *STDOUT, *STDERR;
+$| = 1; $SIG{PIPE} = "IGNORE";
+$SIG{$_} = sub { die "Stopped.\n" } for qw(INT TERM HUP);
+
+# ---- small things ----
+sub enc { my $s = shift; $s =~ s/([^A-Za-z0-9_.~-])/sprintf "%%%02X", ord $1/ge; $s }
+# What other people wrote can hold codes that take over a terminal.
+sub plain {
+  my $s = shift;
+  if (utf8::decode($s)) { $s =~ s/[\x00-\x08\x0a-\x1f\x7f-\x9f\x{202a}-\x{202e}\x{2066}-\x{2069}]//g; utf8::encode($s) } else { $s =~ s/[^\x20-\x7e]/?/g }
+  $s;
+}
+sub careful { my $s = join "", @_; print -t STDOUT ? "\e[33m$s\e[0m\n" : "$s\n" }
+sub minutes {
+  my $v = shift; return "" unless defined $v;
+  my %m = (m => 1, h => 60, d => 1440);
+  $v =~ /^(\d+(?:\.\d+)?)([mhd]?)$/i && $1 > 0 && $1 * $m{lc($2) || "m"} <= 43200 or die "--delete-after takes a time such as 30m, 2h or 7d, up to 30d.\n";
+  $1 * $m{lc($2) || "m"};
+}
+sub options {
+  my ($flags, @in) = @_; my (@pos, %o);
+  while (@in) {
+    my $a = shift @in;
+    if ($a eq "--") { push @pos, @in; last }
+    if ($a !~ /^--([a-z-]+)(?:=(.*))?$/s) { push @pos, $a; next }
+    my ($k, $v) = ($1, $2); my $how = $flags->{$k}; defined $how or die "There is no --$k here.\n";
+    if (!$how) { $o{$k} = 1; next }
+    $v = shift @in unless defined $v; defined $v or die "--$k needs a value.\n";
+    if ($how eq "list") { push @{$o{$k}}, $v } else { $o{$k} = $v }
+  }
+  return (\%o, @pos);
+}
+sub json {
+  my $s = shift; my $value;
+  my $text = sub {
+    my $t = "";
+    while (1) {
+      if ($s =~ /\G([^"\\]+)/gc) { $t .= $1 }
+      elsif ($s =~ /\G"/gc) { return $t }
+      elsif ($s =~ /\G\\u([dD][89abAB]..)\\u([dD][c-fC-F]..)/gc) { my $c = chr(0x10000 + ((hex($1) - 0xD800) << 10) + hex($2) - 0xDC00); utf8::encode($c); $t .= $c }
+      elsif ($s =~ /\G\\u(....)/gc) { my $n = hex $1; my $c = chr($n >= 0xD800 && $n <= 0xDFFF ? 0xFFFD : $n); utf8::encode($c); $t .= $c }
+      elsif ($s =~ /\G\\(.)/gcs) { my %e = (n => "\n", t => "\t", r => "\r", b => "\b", f => "\f"); $t .= $e{$1} // $1 }
+      else { die "LocalShare sent something this can not read.\n" }
+    }
+  };
+  $value = sub {
+    $s =~ /\G\s+/gc;
+    if ($s =~ /\G"/gc) { return $text->() }
+    if ($s =~ /\G\[\s*/gc) { my @a; until ($s =~ /\G\s*\]/gc) { push @a, $value->(); $s =~ /\G\s*,/gc } return \@a }
+    if ($s =~ /\G\{\s*/gc) { my %h; until ($s =~ /\G\s*\}/gc) { $s =~ /\G\s*"/gc or die "LocalShare sent something this can not read.\n"; my $k = $text->(); $s =~ /\G\s*:/gc; $h{$k} = $value->(); $s =~ /\G\s*,/gc } return \%h }
+    if ($s =~ /\G(true|false|null)/gc) { return $1 eq "true" ? 1 : undef }
+    if ($s =~ /\G([-+0-9.eE]+)/gc) { return $1 }
+    die "LocalShare sent something this can not read.\n";
+  };
+  $value->();
+}
+# One request. from: a file to send. to: a file to save the answer in. Goes straight to LocalShare, never through a proxy.
+sub ask {
+  my ($method, $url, %o) = @_;
+  my ($host, $path) = $url =~ m{^http://([^/]+)(/.*)$}s or die "That address is not one of LocalShare.\n";
+  my $c = IO::Socket::INET->new(PeerAddr => $host =~ /:\d+$/ ? $host : "$host:80", Proto => "tcp", Timeout => 15) or die "Could not reach LocalShare at $host.\n";
+  binmode $c;
+  my $size = $o{from} ? (-s $o{from}) || 0 : length($o{body} // "");
+  print $c "$method $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n", ($KEY && $url =~ /^\Q$BASE\E\// ? "Authorization: Bearer $KEY\r\n" : ""), ($method eq "POST" ? "Content-Length: $size\r\n" : ""), "\r\n";
+  if ($o{from}) { open my $f, "<", $o{from} or die "Could not read $o{from}.\n"; binmode $f; my ($b, $left) = ("", $size);
+    while ($left > 0) { my $r = read $f, $b, $left < 65536 ? $left : 65536 or die "$o{from} got shorter while it was being sent. Try again.\n"; print $c $b or last; $left -= $r } }
+  elsif (defined $o{body}) { print $c $o{body} }
+  $c->flush;
+  my $first = <$c> // ""; my ($code) = $first =~ /^HTTP\/1\.\d (\d+)/ or die "LocalShare closed the connection.\n";
+  my ($length, $chunked); while (defined(my $h = <$c>)) { last if $h =~ /^\r?$/; $length = $1 if $h =~ /^content-length:\s*(\d+)/i; $chunked = 1 if $h =~ /^transfer-encoding:\s*chunked/i }
+  my $got = ""; my $f;
+  if ($o{to} && $code == 200) { sysopen $f, $o{to}, POSIX::O_WRONLY() | POSIX::O_CREAT() | POSIX::O_EXCL() or die "Could not write $o{to}.\n"; binmode $f }
+  my $part = sub {
+    my $left = shift; my $b;
+    while ($left > 0) {
+      my $r = read $c, $b, $left < 65536 ? $left : 65536 or die "The connection was lost halfway.\n"; $left -= $r;
+      if ($f) { print $f $b or die "Could not write $o{to}. Is the disk full?\n" } else { $got .= $b }
+    }
+  };
+  my $whole = eval {
+    if ($chunked) { while (1) { (<$c> // "") =~ /^([0-9a-f]+)/i or die "The connection was lost halfway.\n"; my $size = hex $1 or last; $part->($size); <$c> } }
+    else { $part->($length // die "The connection was lost halfway.\n") }
+    if ($f) { close $f or die "Could not write $o{to}. Is the disk full?\n" }
+    1;
+  };
+  if (!$whole) { my $why = $@; if ($f) { close $f; unlink $o{to} } die $why }
+  if ($code != 200) { die $code == 401 ? "This line no longer works. Copy a new one from the page.\n" : $got =~ /"error":"([^"\\]+)/ ? "$1\n" : "LocalShare answered $code.\n" }
+  $got;
+}
+sub room { my $r = lc(shift // ""); $r =~ /^[a-z0-9-]{1,24}$/ or die "Room names use letters, digits and dashes.\n"; $r }
+sub sending { my ($room, $after) = @_; "room=" . enc($room) . "&from=" . enc((POSIX::uname())[1]) . "&delete_after=" . enc($after) }
+sub send_file { my ($room, $file, $name, $after) = @_; ask("POST", "$BASE/api/upload?" . sending($room, $after) . "&filename=" . enc($name), from => $file) }
+sub send_text { my ($room, $text, $after) = @_; ask("POST", "$BASE/api/message?" . sending($room, $after), body => $text) }
+
+# ---- lsend and lget ----
+sub run_send {
+  my ($o, $room, @files) = options({ "delete-after" => "text" }, @_);
+  my $after = minutes($o->{"delete-after"});
+  defined $room && (@files || !-t STDIN) or die "Usage:  lsend ROOM FILE    or    some-command | lsend ROOM\n";
+  $room = room($room);
+  -d $_ and die "$_ is a folder. Zip it first.\n" for @files;
+  -f $_ or die "There is no file $_\n" for @files;
+  for my $f (@files) { my ($name) = $f =~ m{([^/]+)$}; send_file($room, $f, $name, $after); print "Sent ", plain($name), "\n" }
+  return if @files;
+  my $text = do { local $/; <STDIN> } // ""; $text =~ s/\s+$//;
+  length $text or die "Nothing to send.\n";
+  send_text($room, $text, $after);
+  utf8::decode(my $chars = $text); print "Sent ", length($chars), " characters\n";
+}
+sub run_get {
+  my ($o, $room) = options({}, @_); defined $room or die "Usage:  lget ROOM\n"; $room = room($room);
+  my $m = json(ask("GET", "$BASE/api/messages?room=" . enc($room)))->{messages}; $m = $m && $m->[-1] or return print "Nothing there yet.\n";
+  my $text = $m->{full_text} ? ask("GET", $m->{full_text}) : $m->{text};
+  if (defined $text && length $text) { if (-t STDOUT) { print plain($_), "\n" for split /\r?\n/, $text, -1 } else { print "$text\n" } return }
+  my ($name) = ($m->{folder} ? "$m->{folder}.zip" : $m->{file}) =~ m{([^/\\]+)$}; $name = "file" if !defined $name || $name =~ /^\.\.?$/;
+  $name =~ s/^\./_./; # a .bashrc from a room would run by itself in a home folder
+  my ($stem, $end) = $name =~ /^(.+?)(\.[^.]*)?$/s; my $to = $name;
+  for (my $i = 1; -e $to || -l $to; $i++) { $to = "$stem ($i)" . ($end // "") }
+  ask("GET", $m->{url}, to => "./$to"); print "Saved ", plain(Cwd::getcwd() . "/$to"), "\n";
+}
+
+# ---- git ----
+# Runs git in the project, with hooks off: this is about someone else's work, and a hook could run it.
+sub git_in {
+  my ($in, @do) = @_;
+  local %ENV = (%ENV, LC_ALL => "C", GIT_OPTIONAL_LOCKS => 0); $ENV{GIT_INDEX_FILE} = $INDEX if $INDEX;
+  my $err = $SCRATCH ? "$SCRATCH/err" : "/dev/null";
+  open my $stderr, ">&", \*STDERR; open my $stdin, "<&", \*STDIN;
+  my ($ok, $out) = (0, "");
+  my $ran = eval {
+    if (defined $in) { open my $f, ">", "$SCRATCH/in" or die "Could not write in .git.\n"; binmode $f; print $f $in; close $f }
+    open STDIN, "<", defined $in ? "$SCRATCH/in" : "/dev/null"; open STDERR, ">", $err;
+    $ok = open my $p, "-|", "git", "-C", $ROOT, "-c", "core.hooksPath=$HOOKS", "-c", "core.quotePath=false", "-c", "core.safecrlf=false", @do;
+    if ($ok) { binmode $p; local $/; $out = <$p> // ""; close $p; $ok = $? == 0 }
+    1;
+  };
+  my $stopped = $@;
+  open STDERR, ">&", $stderr; open STDIN, "<&", $stdin; die $stopped unless $ran;
+  return $out if $ok;
+  my $why = ""; if (open my $f, "<", $err) { local $/; $why = <$f> // "" }
+  $why =~ s/\s+$//; die "git $do[0]: $why\n";
+}
+sub git { git_in(undef, @_) }
+sub maybe { my $r = eval { $_[0]->() }; die $@ if $@ eq "Stopped.\n"; $r }
+sub try { my @do = @_; my $r = maybe(sub { git(@do) }) // ""; $r =~ s/^\s+|\s+$//g; $r }
+sub list { grep { length } split /\0/, git(@_) }
+sub remote { local $_ = try("remote", "get-url", "origin"); s{^[a-z+]+://}{}i; s/^.*@//; s/[?#].*$//; s{^([^/:]{2,}):(?!\d)}{$1/}; s{\.git/?$}{}; $_ }
+sub project {
+  my ($sorry, $step) = @_;
+  my $ok = eval {
+    grep { -x "$_/git" || -x "$_/git.exe" } split /:/, $ENV{PATH} or die "git is not installed here.\n";
+    my $top = try("rev-parse", "--show-toplevel") or die "This folder is not in a git project. Go to the project with cd first.\n";
+    my $dir = try("rev-parse", "--absolute-git-dir");
+    $ROOT = $top; $REAL = Cwd::realpath($top);
+    $SCRATCH = "$dir/localshare/" . sprintf("%d-%d-%06d", time, $$, rand 1e6); $HOOKS = "$SCRATCH/no-hooks";
+    File::Path::make_path($HOOKS, { mode => 0700 });
+    $step->($dir); 1;
+  };
+  my $why = $@;
+  { local $SIG{INT} = "IGNORE"; File::Path::remove_tree($SCRATCH) if $SCRATCH }
+  return if $ok;
+  chomp $why; careful(join "\n", map { plain($_) } split /\n/, "$sorry $why"); exit 1;
+}
+
+# ---- lhandoff ----
+sub secret_in { my $line = shift; $line =~ s/[\xc0-\xff][\x80-\xbf]*|[\x80-\xbf]/\xa4/g; for (@KINDS) { return $_->[0] if $line =~ $_->[1] } "" }
+sub run_handoff {
+  my ($o, $room, @brief) = options({ skip => "list", "not-secret" => "", "delete-after" => "text" }, @_);
+  my $brief = join "\n", @brief; $brief =~ s/^\s+|\s+$//g;
+  defined $room && length $brief or die "Usage:  lhandoff ROOM \"what is done, what is next\" [--skip FILE] [--not-secret] [--delete-after 2d]\n";
+  $room = room($room);
+  my $after = minutes($o->{"delete-after"}); my $here = Cwd::realpath(".");
+  project("Not sent.", sub {
+    my $dir = shift;
+    my $head = try("rev-parse", "--verify", "HEAD") or die "This project has no commits yet. Send the folder instead.\n";
+    git("ls-files", "--unmerged") and die "Finish the merge first: some files still have conflicts.\n";
+
+    # Start from the newest commit the remote has, so commits not pushed yet travel too.
+    my $base = "";
+    for my $up (try("rev-parse", "--symbolic-full-name", "\@{upstream}"), map { "refs/remotes/origin/$_" } qw(HEAD main master)) { $base ||= try("merge-base", "HEAD", $up) if $up =~ /^refs\/remotes\// }
+    my $pushed = $base; $base ||= $head; my $short = substr $base, 0, 7;
+
+    # Collect the work in an index of its own. What is staged stays as it is.
+    my @own = grep { /\/$/ } list("ls-files", "--others", "--exclude-standard", "-z");
+    if (open my $f, "<", "$dir/index") { binmode $f; local $/; open my $t, ">", "$SCRATCH/index" or die "Could not write in .git.\n"; binmode $t; print {$t} readline($f); close $t or die "Could not write in .git. Is the disk full?\n";
+      utime +(stat $f)[8, 9], "$SCRATCH/index" } # by this time git knows which files to look into: a newer one hides an edit made right after a commit
+    $INDEX = "$SCRATCH/index";
+    git("add", "--all", "--", ":/", map { my $d = $_; $d =~ s/\/$//; ":(top,exclude,literal)$d" } @own);
+    my @changed = list("diff", "--cached", "--name-only", "--no-renames", "-z", $base);
+    my %skip;
+    for my $f (@{$o->{skip} || []}) {
+      my ($d, $n) = ($f =~ /^\// ? $f : "$here/$f") =~ m{^(.*)/([^/]+)/?$}s; my $at = Cwd::realpath($d) // $d;
+      my ($hit) = grep { "$at/$n" eq "$REAL/$_" } @changed; defined $hit or die "--skip $f: that file has no changes.\n"; $skip{$hit} = 1;
+    }
+    my (@left, @files);
+    for my $f (@changed) { my ($n) = $f =~ m{([^/]*)$}; $n = lc $n; push @{$skip{$f} || ($n =~ $SECRET_FILE && $n !~ $NOT_SECRET) ? \@left : \@files}, $f }
+    @files or die "There are no changes since $short" . (@left ? ", apart from " . join(", ", @left) : "") . ".\n";
+    my $body = "$SCRATCH/body";
+    git("diff", "--cached", "--binary", "--full-index", "--no-renames", "--no-color", "--no-ext-diff", "--no-textconv", "--unified=3", "--submodule=short",
+      "--src-prefix=a/", "--dst-prefix=b/", "--output=$body", $base, "--", ":/", map { ":(top,exclude,literal)$_" } @left);
+    $INDEX = "";
+    -s $body <= 2 ** 28 or die "That is more than 256 MB of changes. Leave big files out with --skip.\n";
+
+    my ($project) = $ROOT =~ m{([^/]+)$}; $project //= "project"; my $branch = try("symbolic-ref", "--short", "-q", "HEAD") || "(none)";
+    my @about = ("LocalShare handoff 1", "project: $project", "remote: " . remote(), "branch: $branch", "base: $base", (@left ? "left out: " . join(", ", @left) : ()),
+      (map { "commit not pushed: $_" } grep { length } split /\n/, try("log", "--format=%s", "$base..HEAD")), "", split /\r?\n/, $brief);
+
+    print "Checking for secrets...\n";
+    my (%found, @found); my $look = sub { my ($file, $line) = @_; return if $found{$file}; my $s = secret_in($line) or return; $found{$file} = $s; push @found, $file };
+    $look->("the brief or a commit message", $_) for @about;
+    open my $f, "<", $body or die "Could not read the changes.\n"; binmode $f; my $file = "";
+    while (my $line = <$f>) {
+      $line =~ s/\n$//;
+      if ($line =~ /^(?:\+\+\+ "?b|--- "?a)\/(.*?)"?\s*$/) { $file = $1 }
+      elsif ($line =~ m{^\+version https://git-lfs\.github\.com/spec/v1\r?$}) { die "Git LFS keeps $file outside the project, so a handoff can not carry it. Leave it out with --skip, and send it as a file.\n" }
+      else { $look->($file, $line) }
+    }
+    # Binary files, and text saved as UTF-16, are packed in the patch: look at the files themselves.
+    for my $n (@files) {
+      my $at = "$ROOT/$n"; next if -l $at || !-f $at;
+      open my $g, "<", $at or next; binmode $g; my $data = do { local $/; <$g> } // ""; next if index($data, "\0") < 0;
+      $data =~ tr/\0//d; $look->($n, $_) for split /[\r\n]+/, $data;
+    }
+    if (@found && !$o->{"not-secret"}) { die join "\n", "This looks secret:", (map { "  $_: $found{$_}" } @found), "Take it out, or leave the file behind with --skip FILE. If it is not a secret, add --not-secret.\n" }
+
+    (my $name = $project) =~ s/[^A-Za-z0-9_.-]+/-/g;
+    $name = "handoff-" . substr($name, 0, 60) . "-$short-" . POSIX::strftime("%m%d-%H%M", localtime) . "-" . sprintf("%06x", rand 0x1000000) . ".patch";
+    open my $t, ">", "$SCRATCH/$name" or die "Could not write in .git.\n"; binmode $t;
+    for (@about) { my $l = "# $_"; $l =~ s/\s+$//; print $t "$l\n" } print $t "\n";
+    seek $f, 0, 0; my $b; while (read $f, $b, 65536) { print $t $b } close $t or die "Could not write in .git. Is the disk full?\n";
+    my $n = @files . (@files == 1 ? " file" : " files");
+    send_file($room, "$SCRATCH/$name", $name, $after);
+    send_text($room, "Handoff of $project, branch $branch, from commit $short ($n)\n\n$brief\n\n" . @HOWTAKE@, $after);
+    print "Handed over $n to /$room\n"; my $i = 0;
+    for (@files) { if ($i++ == 30) { print "  and ", @files - 30, " more\n"; last } print "  ", plain($_), "\n" }
+    print "Left out: ", plain(join ", ", @left), "\n" if @left;
+    print plain($_), " is a git project of its own, so it is not included.\n" for @own;
+    careful("Commit $short is not on a remote. Push it, or the other computer can not use this.") unless $pushed;
+  });
+}
+
+# ---- ltake ----
+sub run_take {
+  my ($o, $room, $want) = options({}, @_); defined $room or die "Usage:  ltake ROOM [handoff file]\n"; $room = room($room);
+  project("Not applied.", sub {
+    my @all = grep { !$_->{folder} && $_->{name} =~ /^handoff-[A-Za-z0-9_.-]+\.patch$/i } @{json(ask("GET", "$BASE/api/files?room=" . enc($room)))};
+    my ($pick) = grep { !defined $want || $_->{name} eq $want } @all;
+    $pick or die "No work has been handed over in /$room" . (defined $want ? " as $want" : "") . ".\n";
+    my $patch = "$SCRATCH/work.patch"; ask("GET", "$BASE/files/" . enc($room) . "/$pick->{name}", to => $patch);
+
+    my @about; open my $f, "<", $patch or die "Could not read it.\n"; binmode $f;
+    while (<$f>) { s/^#// or last; s/^\s+|\s+$//g; push @about, plain($_) } close $f;
+    my $part = sub { my $k = shift; for (@about) { return $1 if /^\Q$k\E: (.*)/ } "" };
+    my $base = $part->("base");
+    @about && $about[0] eq "LocalShare handoff 1" && $base =~ /^[0-9a-f]{40}([0-9a-f]{24})?$/ or die "$pick->{name} is not work handed over with LocalShare.\n";
+    my $short = substr $base, 0, 7;
+    my $has = sub { try("cat-file", "-t", $base) eq "commit" };
+    $has->() or try("fetch", "--quiet");
+    $has->() or die "This project does not have commit $short, which the work starts from. Is this the right project (" . $part->("project") . ")? If so, push that commit from the other computer.\n";
+
+    # Try it on the commit it was made from, in an index of its own.
+    $INDEX = "$SCRATCH/index";
+    git("read-tree", $base); git("apply", "--cached", "--whitespace=nowarn", $patch);
+    my @raw = list("diff", "--cached", "--raw", "--no-renames", "-z", $base);
+    $INDEX = "";
+    my @files; while (my ($w, $n) = splice @raw, 0, 2) { my @w = split / /, $w; push @files, { mode => $w[1], kind => substr($w[4], 0, 1), name => $n } }
+    my %ignored = map { $_ => 1 } map { substr $_, 2 } split /\0/, maybe(sub { git_in(join("", map { "./$_->{name}\0" } @files), "check-ignore", "-z", "--stdin") }) // "";
+
+    # A folder here can be a link to another place, as pnpm makes in node_modules.
+    for my $x (@files) { my $d = $x->{name}; while ($d =~ s{/[^/]*$}{}) { -l "$ROOT/$d" and die "Not safe: $x->{name} would be written through the link $d, outside this project.\n" } }
+    my $now = try("rev-parse", "HEAD"); my $on = try("symbolic-ref", "--short", "-q", "HEAD"); my $branch = "";
+    if ($now ne $base) { $branch = "handoff-$short"; for (my $i = 2; try("rev-parse", "--verify", "-q", "refs/heads/$branch"); $i++) { $branch = "handoff-$short-$i" } }
+    my $check = sub {
+      git("status", "--porcelain") and die "This project has changes of its own. Commit or stash them first.\n";
+      my %tracked = map { $_ => 1 } list("ls-files", "-z");
+      for (@files) { my $at = "$ROOT/$_->{name}"; $_->{kind} eq "A" && !$tracked{$_->{name}} && (-e $at || -l $at) and die "$_->{name} is already here, and git ignores it. Move it away first.\n" }
+    };
+
+    print "\n"; print "  $_\n" for @about[1 .. $#about]; print "\n";
+    my %kind = (A => "new     ", D => "deleted ");
+    for (@files) {
+      my $note = $_->{mode} eq "120000" ? "a link to another file or folder, look closely" : $_->{mode} eq "160000" ? "a submodule: another project, at a commit they chose"
+        : $ignored{$_->{name}} ? "git ignores this here, so git status will not show it" : $_->{mode} eq "100755" || $_->{name} =~ $RUNS_ITSELF ? "can run code or steer an agent, look closely" : "";
+      my $line = "  " . ($kind{$_->{kind}} // "changed ") . " " . plain($_->{name}); $note ? careful("$line   <- $note") : print "$line\n";
+    }
+    print "\n"; my ($there, $mine) = ($part->("remote"), remote());
+    careful("Careful: it comes from $there, and this is ", plain($mine), ".") if $there && $mine && lc $there ne lc $mine;
+    if ($branch) {
+      print "You are on another commit, so it goes on a new branch, $branch, from $short.\n";
+      maybe(sub { git("merge-base", "--is-ancestor", $base, "HEAD"); 1 }) or careful("Careful: $short is not in the history of what you have now, so other files change too.");
+    }
+    $check->();
+    my $answer;
+    while (1) {
+      print "Apply it? y = yes, d = show every change, Enter = no: "; $answer = <STDIN> // ""; last unless $answer =~ /^\s*d/i;
+      open my $g, "<", $patch or last; binmode $g; print plain($_), "\n" while <$g>;
+    }
+    if ($answer !~ /^\s*y(es)?\s*$/i) { print "Nothing was changed.\n"; return }
+    $check->();
+
+    unless (eval { git("switch", "--quiet", "-c", $branch, $base) if $branch; git("apply", "--index", "--whitespace=nowarn", $patch); git("reset", "--quiet"); 1 }) {
+      # The project was clean, and none of the new files were here, so this only undoes our own work.
+      my $why = $@; local @SIG{qw(INT TERM HUP)} = ("IGNORE") x 3;
+      git("reset", "--quiet", "--hard");
+      for (@files) { my $at = "$ROOT/$_->{name}"; unlink $at if $_->{kind} eq "A" && (-f $at || -l $at) }
+      if ($branch) {
+        git("switch", "--quiet", $on ? $on : ("--detach", $now)); git("branch", "--quiet", "-D", $branch) if try("rev-parse", "--verify", "-q", "refs/heads/$branch");
+        # A switch that stopped halfway leaves files of the other commit.
+        my %theirs = map { $_ => 1 } list("ls-tree", "-r", "-z", "--name-only", $base);
+        $theirs{$_} and unlink "$ROOT/$_" for list("ls-files", "--others", "--exclude-standard", "-z");
+      }
+      die "Everything is as it was. $why";
+    }
+    print "Applied ", scalar(@files), @files == 1 ? " file" : " files", $branch ? " on the new branch $branch" : "", ". Nothing is committed.\n";
+  });
+}
+
+my %run = (send => \&run_send, get => \&run_get, handoff => \&run_handoff, take => \&run_take);
+my $do = $run{shift @ARGV};
+unless (eval { $do->(@ARGV); 1 }) { my $why = $@; print STDERR join("\n", map { plain($_) } split /\n/, $why), "\n"; exit 1 }
+`;
 }
 
 // PowerShell functions for a person on a computer without LocalShare.
@@ -1798,7 +2237,7 @@ function lget {
   $text = if ($m.full_text) { $w = New-Object Net.WebClient; $w.Encoding = [Text.Encoding]::UTF8; $w.DownloadString($m.full_text) } else { $m.text }
   if ($text) { return $text -replace '[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f]', '' }
   $name = if ($m.folder) { "$($m.folder).zip" } else { $m.file }
-  $name = [IO.Path]::GetFileName($name); $path = Join-Path (Get-Location).ProviderPath $name
+  $name = [IO.Path]::GetFileName($name) -replace '^\\.', '_.'; $path = Join-Path (Get-Location).ProviderPath $name
   for ($i = 1; Test-Path -LiteralPath $path; $i++) { $path = Join-Path (Get-Location).ProviderPath "$([IO.Path]::GetFileNameWithoutExtension($name)) ($i)$([IO.Path]::GetExtension($name))" }
   (New-Object Net.WebClient).DownloadFile($m.url, $path)
   "Saved $path"
@@ -2001,9 +2440,12 @@ async function makeLine(req, res, c) {
   const base = guideBase(req, url), ticket = crypto.randomBytes(18).toString('base64url');
   c.lines = Math.max(c.lines, c.line) + 1;
   tickets.set(ticket, { id: c.id, level: b.level, base, line: c.lines, until: Date.now() + 3600 * 1000 });
+  const at = `${base}/api/computer/run.js?k=${ticket}`;
+  const line = (from) => `node -e "require('http').get(${from},r=>{let s='';r.setEncoding('utf8').on('data',d=>s+=d).on('end',()=>eval(s))}).on('error',e=>console.log('Could not reach LocalShare: '+e.message))"`;
   json(res, 200, {
     key: computerKey('page', c.id),
-    line: `node -e "require('http').get('${base}/api/computer/run.js?k=${ticket}',r=>{let s='';r.setEncoding('utf8').on('data',d=>s+=d).on('end',()=>eval(s))}).on('error',e=>console.log('Could not reach LocalShare: '+e.message))"`,
+    line: line(`'${at}'`),
+    lineSh: `LOCALSHARE_LINE='${at}' ` + line('process.env.LOCALSHARE_LINE'), // everyone on a Linux computer can read a command line
   });
 }
 function sendWorker(req, res) {
@@ -2233,10 +2675,12 @@ let claudePath = { at: 0, file: '' };
 function findClaude() {
   if (Date.now() - claudePath.at < 30000) return claudePath.file;
   const win = process.platform === 'win32';
-  const dirs = [...String(process.env.PATH || '').split(path.delimiter), path.join(os.homedir(), '.local', 'bin')].filter((d) => path.isAbsolute(d));
+  // Started at sign-in, it can have a shorter PATH than a terminal has. npm puts claude beside node.
+  const home = (...p) => path.join(os.homedir(), ...p);
+  const dirs = [...String(process.env.PATH || '').split(path.delimiter), home('.local', 'bin'), ...(win ? [] : [home('.claude', 'local'), home('.npm-global', 'bin'), ...(sea ? [] : [path.dirname(process.execPath)]), '/usr/local/bin'])].filter((d) => path.isAbsolute(d));
   const names = win ? ['claude.exe', 'claude.cmd'] : ['claude'];
   let file = process.env.LOCALSHARE_CLAUDE || '';
-  for (const n of file ? [] : names) for (const d of file ? [] : dirs) { try { const f = path.join(d, n); if (fs.statSync(f).isFile()) { file = f; break; } } catch { /* not there */ } }
+  for (const n of file ? [] : names) for (const d of file ? [] : dirs) { try { const f = path.join(d, n); if (fs.statSync(f).isFile()) { fs.accessSync(f, fs.constants.X_OK); file = f; break; } } catch { /* not there */ } }
   claudePath = { at: Date.now(), file };
   return file;
 }
@@ -2276,6 +2720,7 @@ function startClaude(c) {
   }
   const env = { ...process.env, ENABLE_TOOL_SEARCH: 'false', MCP_TOOL_TIMEOUT: '86400000', CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: '86400000', MAX_MCP_OUTPUT_TOKENS: '60000', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
   delete env.CLAUDECODE;
+  if (process.platform !== 'win32') env.PATH = [env.PATH, path.dirname(file), sea ? '' : path.dirname(process.execPath)].filter(Boolean).join(':'); // npm's claude looks for node there
   const child = spawn(exe, args, { cwd: path.join(computerDir(c), 'empty'), env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], ...opt });
   const p = { child, id, as, web: c.web, err: '', idle: null, resumed: !!c.session, ready: false, stopping: false };
   c.claude = p;
@@ -2421,6 +2866,8 @@ loadComputers();
 function workerMain(CFG) {
   const http = require('http'), fs = require('fs'), path = require('path'), os = require('os'), cp = require('child_process');
   const WIN = process.platform === 'win32';
+  if (!WIN) process.title = 'LocalShare: Claude'; // hides the command line, in case it holds the address
+  delete process.env.LOCALSHARE_LINE;
   const MAX_TEXT = 50000, MAX_OUTPUT = 30000, MAX_FILE = 10 * 1024 * 1024;
   const SKIP = /^(node_modules|\.git|\.svn|\.hg|__pycache__|\.venv|venv|\.pnpm-store|\.next|\.nuxt|\.turbo|\.cache|\.parcel-cache|\.gradle|\.vs)$/i;
   const RUN = require('crypto').randomBytes(8).toString('hex');
@@ -2483,7 +2930,9 @@ function workerMain(CFG) {
     return { inGit, isSecret: (rel) => { const n = plainName(rel.slice(rel.lastIndexOf('/') + 1)); return inGit(rel) || (!notSecret.test(n) && secretRes.some((re) => re.test(n))); } };
   }
   const { inGit, isSecret } = names(CFG.secret);
-  const runsItself = (rel) => new RegExp(CFG.runs[0], CFG.runs[1]).test(rel);
+  // Off Windows, a program needs no ending: bin/deploy is one when its file may be run.
+  const program = (rel) => { try { return !WIN && !path.basename(rel).includes('.') && (fs.statSync(path.join(ROOT, rel)).mode & 0o111) !== 0; } catch (e) { return false; } };
+  const runsItself = (rel) => new RegExp(CFG.runs[0], CFG.runs[1]).test(rel) || program(rel);
 
   // ---- asking ----
   const jobs = new Map();    // id -> { id, off, onOff }: work the host is waiting for
@@ -2694,8 +3143,9 @@ function workerMain(CFG) {
   // ---- commands ----
   const running = new Map(); // job id -> { child, chunks, size, dropped, seen, code, ended }
   const POWERSHELL = system('WindowsPowerShell\\v1.0\\powershell.exe');
+  const SHELL = process.env.SHELL && /^\/.*\/(ba|z|da|k)?sh$/.test(process.env.SHELL) && fs.existsSync(process.env.SHELL) ? process.env.SHELL : '/bin/sh'; // not fish, say: Claude writes for sh
   function shellFor(command) {
-    if (!WIN) return [process.env.SHELL && /\/(ba|z|da|k)?sh$/.test(process.env.SHELL) ? process.env.SHELL : '/bin/sh', ['-c', command], {}];
+    if (!WIN) return [SHELL, ['-c', command], {}];
     if (shellFor.cmd) return [system('cmd.exe'), ['/d', '/s', '/c', '"' + command + '"'], { windowsVerbatimArguments: true }];
     return [POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command',
       "try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}; $ProgressPreference = 'SilentlyContinue'\n" + command + '\n$LsOk = $?; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE } elseif (-not $LsOk) { exit 1 }'], {}];
@@ -2956,7 +3406,7 @@ function workerMain(CFG) {
       try { const at = locate(f); if (at.there && fs.statSync(at.full).size < 200000) { guide = { file: f, text: fs.readFileSync(at.full, 'utf8').slice(0, 40000) }; break; } } catch (e) { /* not there */ }
     }
     return { run: RUN, name: os.hostname(), folder: ROOT, level: CFG.level, system: os.type() + ' ' + os.release() + ' ' + os.arch(), node: process.version,
-      shell: WIN ? (shellFor.cmd ? 'cmd.exe' : 'Windows PowerShell 5.1') : 'sh', branch, guide, line: CFG.line, edits: editsOk && CFG.level === 'ask' };
+      shell: WIN ? (shellFor.cmd ? 'cmd.exe' : 'Windows PowerShell 5.1') : path.basename(SHELL), branch, guide, line: CFG.line, edits: editsOk && CFG.level === 'ask' };
   }
 
   function off(job) { job.off = true; if (job.onOff) job.onOff(); }
@@ -3068,7 +3518,7 @@ const server = http.createServer(async (req, res) => {
       const host = isHost(req);
       return json(res, 200, {
         locked: !authed(req), host, passcode: !!config.passHash,
-        startup: host && STARTUP_LNK ? startupState() : null,
+        startup: host && STARTUP_FILE ? startupState() : null,
       });
     }
     if (m === 'POST' && p === '/api/login') return await handleLogin(req, res);
@@ -3079,7 +3529,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/events' || p.startsWith('/api/') || p.startsWith('/files/')) {
       if (crossSiteRead(req, p)) { req.resume(); return json(res, 403, { error: 'Cross-site request refused' }); }
-      const linked = (p.startsWith('/files/') || p === '/api/message' || p === '/api/upload' || p === '/api/terminal.txt') && hasSignedLink(req);
+      const linked = (p.startsWith('/files/') || p === '/api/message' || p === '/api/upload' || p === '/api/terminal.txt' || p === '/api/terminal.sh') && hasSignedLink(req);
       if (!linked && !authed(req)) {
         req.resume();
         return json(res, 401, { error: 'Passcode required. Agents need the key from the Agent button in LocalShare.' });
@@ -3094,9 +3544,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (m === 'GET' && p === '/api/terminal-link') { // works for an hour, so the line people paste holds no lasting key
       const base = guideBase(req, url);
-      return json(res, 200, { url: signed(base, '/api/terminal.txt?base=' + encodeURIComponent(base)) });
+      const at = '?base=' + encodeURIComponent(base);
+      return json(res, 200, { url: signed(base, '/api/terminal.txt' + at), sh: signed(base, '/api/terminal.sh' + at) });
     }
     if (m === 'GET' && p === '/api/terminal.txt') return send(res, 200, terminalText(guideBase(req, url)), 'text/plain; charset=utf-8');
+    if (m === 'GET' && p === '/api/terminal.sh') return send(res, 200, terminalShell(guideBase(req, url)), 'text/plain; charset=utf-8');
     if (m === 'POST' && p === '/api/agent-key/reset') return handleResetAgentKey(req, res);
     if (m === 'POST' && p === '/api/passcode') return await handleSetPasscode(req, res);
     if (m === 'POST' && p === '/api/startup') return await handleSetStartup(req, res);
@@ -3133,6 +3585,7 @@ server.headersTimeout = 60000;
 server.maxConnections = 1000;
 
 function openBrowser(url) {
+  if (process.platform === 'linux' && !hasDesktop()) return; // it could open a browser made of text in this terminal
   const cmd = process.platform === 'win32' ? `start "" "${url}"`
     : process.platform === 'darwin' ? `open "${url}"` : `xdg-open "${url}"`;
   exec(cmd, () => {});
@@ -3276,7 +3729,7 @@ async function connectTo(where, opt, sending) {
   if (!/^[a-z0-9-]{1,24}$/.test(room)) throw new Error('Room names use letters, digits and dashes.');
 
   // Any device can answer the search, so send nothing to one the user hasn't seen. The answer is remembered.
-  let known = !found || found.thisComputer || Object.hasOwn(signIns.all, base);
+  let known = !found || (found.thisComputer && myPort(new URL(base).port)) || Object.hasOwn(signIns.all, base);
   const confirmHost = async (what) => {
     if (known) return;
     const hint = `Give its address instead of the room name: ${base}/${room}`;
@@ -3434,7 +3887,7 @@ async function runLatest(args) {
     return;
   }
   if (!fs.existsSync(into)) fs.mkdirSync(into, { recursive: true });
-  const to = freeName(into, sanitizeFilename(ev.name) + (ev.type === 'folder' ? '.zip' : ''));
+  const to = freeName(into, sanitizeFilename(ev.name).replace(/^\./, '_.') + (ev.type === 'folder' ? '.zip' : '')); // a .bashrc from a room would run by itself in a home folder
   await save(await ls.get(`/files/${ls.room}/${encodeURIComponent(ev.name)}`), to);
   console.log(`\n  Saved ${plain(to)} (from ${plain(ev.from)})\n`);
 }
@@ -3636,7 +4089,7 @@ async function runHandoff(args) {
 // Files that can run code by themselves, or steer an agent.
 function runsItself(f) { return runsItselfPattern().test(f); }
 function runsItselfPattern() {
-  return /(^|\/)(package\.json|\.npmrc|\.yarnrc(\.yml)?|pnpm-workspace\.yaml|\.pnpmfile\.c?js|binding\.gyp|(gnu)?makefile|.*\.mk|dockerfile.*|.*compose.*\.ya?ml|\.envrc|\.gitattributes|\.gitmodules|\.lfsconfig|\.pre-commit-config\.yaml|\.?lefthook(-local)?\.(ya?ml|toml|json)|\.lintstagedrc.*|pyproject\.toml|setup\.(py|cfg)|conftest\.py|build\.rs|.*\.gradle(\.kts)?|.*\.(csproj|props|targets)|claude(\.local)?\.md|agents(\.override)?\.md|gemini\.md|\.(cursor|windsurf|cline)rules|\.mcp\.json|cmakelists\.txt|pom\.xml|rakefile|gemfile|jenkinsfile|gradlew|mvnw|(gulp|grunt)file\.[cm]?[jt]s|\.eslintrc(\..*)?|\.babelrc(\..*)?|tox\.ini|noxfile\.py|nuget\.config|\.?justfile|taskfile\.ya?ml|configure|.*\.(rsp|pth)|\.(bash|zsh)(rc|_profile|env)|\.profile|.*\.(ps1|psm1|bat|cmd|com|sh|exe|dll|scr|pif|cpl|msi|lnk|url|hta|reg|vbs|vbe|jse|wsf|wsh)|[^/]*\.config\.[cm]?[jt]s)$|(^|\/)(\.husky|\.githooks|\.github|\.gitlab-ci\.yml|\.circleci|\.vscode|\.idea|\.devcontainer|\.cargo|\.claude|\.cursor|\.codex|\.windsurf|\.clinerules)(\/|$)/i;
+  return /(^|\/)(package\.json|\.npmrc|\.yarnrc(\.yml)?|pnpm-workspace\.yaml|\.pnpmfile\.c?js|binding\.gyp|(gnu)?makefile|.*\.mk|dockerfile.*|.*compose.*\.ya?ml|\.envrc|\.gitattributes|\.gitmodules|\.lfsconfig|\.pre-commit-config\.yaml|\.?lefthook(-local)?\.(ya?ml|toml|json)|\.lintstagedrc.*|pyproject\.toml|setup\.(py|cfg)|conftest\.py|build\.rs|.*\.gradle(\.kts)?|.*\.(csproj|props|targets)|claude(\.local)?\.md|agents(\.override)?\.md|gemini\.md|\.(cursor|windsurf|cline)rules|\.mcp\.json|cmakelists\.txt|pom\.xml|rakefile|gemfile|jenkinsfile|gradlew|mvnw|(gulp|grunt)file\.[cm]?[jt]s|\.eslintrc(\..*)?|\.babelrc(\..*)?|tox\.ini|noxfile\.py|nuget\.config|\.?justfile|taskfile\.ya?ml|configure|.*\.(rsp|pth)|\.(bash|zsh|z)_?(rc|env|profile|login|logout|aliases)|\.x?profile|\.x(initrc|session(rc)?)|.*\.(desktop|service|timer|ps1|psm1|bat|cmd|com|sh|bash|zsh|fish|exe|dll|scr|pif|cpl|msi|lnk|url|hta|reg|vbs|vbe|jse|wsf|wsh)|[^/]*\.config\.[cm]?[jt]s)$|(^|\/)(\.husky|\.githooks|\.github|\.gitlab-ci\.yml|\.circleci|\.vscode|\.idea|\.devcontainer|\.cargo|\.claude|\.cursor|\.codex|\.windsurf|\.clinerules)(\/|$)/i;
 }
 
 async function runTake(args) {
@@ -3681,7 +4134,7 @@ async function runTake(args) {
   const files = [];
   for (let i = 0; i + 1 < raw.length; i += 2) { const [, mode, , , kind] = raw[i].split(' '); files.push({ mode, kind: kind[0], name: raw[i + 1] }); }
   let ignored = [];
-  try { ignored = git(p.root, ['check-ignore', '-z', '--stdin'], { input: files.map((f) => f.name + '\0').join('') }).split('\0'); } catch { /* none */ }
+  try { ignored = git(p.root, ['check-ignore', '-z', '--stdin'], { input: files.map((f) => './' + f.name + '\0').join('') }).split('\0').map((f) => f.slice(2)); } catch { /* none */ }
 
   // A folder here can be a link to another place, as pnpm makes in node_modules.
   for (const f of files) {
@@ -3732,15 +4185,21 @@ async function runTake(args) {
   const why = blocked();
   if (why) throw new Error(why);
 
-  if (branch) git(p.root, ['switch', '--quiet', '-c', branch, base]);
   try {
+    if (branch) git(p.root, ['switch', '--quiet', '-c', branch, base]);
     git(p.root, ['apply', '--index', '--whitespace=nowarn', '-'], { input: data });
     git(p.root, ['reset', '--quiet']);
   } catch (e) {
     // The project was clean, and none of the new files were here, so this only undoes our own work.
     git(p.root, ['reset', '--quiet', '--hard']);
     for (const f of files) if (f.kind === 'A') fs.rmSync(path.join(p.root, f.name), { force: true });
-    if (branch) { git(p.root, ['switch', '--quiet', ...(onBranch ? [onBranch] : ['--detach', now])]); git(p.root, ['branch', '--quiet', '-D', branch]); }
+    if (branch) {
+      git(p.root, ['switch', '--quiet', ...(onBranch ? [onBranch] : ['--detach', now])]);
+      if (gitLine(p.root, ['rev-parse', '--verify', '-q', 'refs/heads/' + branch])) git(p.root, ['branch', '--quiet', '-D', branch]);
+      // A switch that stopped halfway leaves files of the other commit.
+      const theirs = new Set(git(p.root, ['ls-tree', '-r', '-z', '--name-only', base]).split('\0'));
+      for (const f of git(p.root, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0')) if (f && theirs.has(f)) fs.rmSync(path.join(p.root, f), { force: true });
+    }
     throw new Error('It could not be applied, and everything is as it was. ' + e.message);
   }
   fs.rmSync(file, { force: true });

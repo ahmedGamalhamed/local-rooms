@@ -6,7 +6,7 @@ How the project works. Where the work stands is in [HANDOVER.md](HANDOVER.md).
 
 Chat rooms and file sharing between devices on one network. One PC hosts, everyone else joins in a browser, and AI
 agents join by MCP or plain web requests. Claude on the host can also work in a folder on a computer without internet. The other computers never need our program: what a page can't do itself, it
-gives as one line to paste into PowerShell. For people who move work between computers, including locked-down ones.
+gives as one line to paste into PowerShell or a Linux or Mac terminal. The host runs on Windows or Linux. For people who move work between computers, including locked-down ones.
 **Local first:** the app in the repo root is the main product. `remote/` is a separate hosted version.
 
 ## Layout
@@ -16,12 +16,14 @@ gives as one line to paste into PowerShell. For people who move work between com
 | `server.js` | The whole server, CommonJS, no dependencies, Node 22+. Also the commands `pull`, `send`, `latest`, `handoff` and `take` (at the bottom). |
 | `index.html` | The whole page: styles, markup, script |
 | `test/agents.test.mjs` | Tests: agents, MCP, passcode, key, signed links |
-| `test/machines.test.mjs` | Tests: deleting, expiry, pictures over MCP, the commands, handoffs between two git clones, the PowerShell functions |
-| `test/web.test.mjs` | Tests: handing work over from the page, with only git and PowerShell on the other computer |
+| `test/machines.test.mjs` | Tests: deleting, expiry, pictures over MCP, the commands, handoffs between two git clones, the terminal functions, and what is special on Linux |
+| `test/web.test.mjs` | Tests: handing work over from the page, with only git and a terminal on the other computer. Every kind of terminal the PC has runs the same tests (on Windows: PowerShell, and the bash of git) |
 | `test/computer.test.mjs` | Tests: Claude working on another computer, with a real worker and a stand-in Claude |
 | `test/fake-claude.mjs` | The stand-in: speaks Claude Code's stream-json and calls the tools a message lists |
 | `test/start.mjs` | Starts a real server in `test/.tmp-*` for all of them |
 | `build.ps1`, `sea-config.json` | Build `dist/LocalShare.exe` (Node single executable). The exe is committed. |
+| `build.sh` | Builds `dist/LocalShare-linux-<arch>` and a `.tar.gz`, on Linux. Not committed: over GitHub's 100 MB limit. |
+| `.github/workflows/linux.yml` | On every push: all tests on Ubuntu, the Linux build, and the tests of that build. The build is an artifact of the run. |
 | `remote/` | Remote rooms: a Cloudflare Worker with a Durable Object per room. Shares no code or rooms with the app. |
 | `docs/superpowers/specs/` | Designs |
 
@@ -34,8 +36,9 @@ Data lives beside `server.js` or the exe, in `LocalShare Files/`: a folder per r
 | Task | Command |
 | --- | --- |
 | Run | `node server.js --port 8971` (add `--no-open` to leave the browser alone) |
-| Test | `node --test` (minutes, and more on a busy PC: tests that wait for PowerShell can then time out, so run one file alone before believing a failure). `LOCALSHARE_EXE=1` makes `computer.test.mjs` and `web.test.mjs` test `dist/LocalShare.exe` instead of the source |
+| Test | `node --test` (minutes, and more on a busy PC: tests that wait for PowerShell can then time out, so run one file alone before believing a failure). `LOCALSHARE_EXE=1` makes `computer.test.mjs` and `web.test.mjs` test the built program in `dist/` instead of the source. To run one kind of terminal: `node --test --test-name-pattern="pasted into bash" test/web.test.mjs`. To run parts of one file side by side, give each its own `TEST_PORT_SHIFT` (a multiple of 20) |
 | Build the exe | `powershell -ExecutionPolicy Bypass -File build.ps1` (close a running LocalShare.exe first) |
+| Build for Linux | `./build.sh` on Linux |
 | Remote rooms locally | `pnpm dlx wrangler dev` in `remote/` |
 
 ## How the main parts fit
@@ -55,9 +58,11 @@ Data lives beside `server.js` or the exe, in `LocalShare Files/`: a folder per r
   Ids are never reused: `r.last` is the highest one given out, kept as a `{"last": N}` line in the history file.
 - **Commands:** `COMMANDS` near the top of `server.js` runs one instead of the server. `connectTo` finds the host and signs in
   for all of them. Sign-in tokens are kept in `~/.localshare.json`, per address.
-- **Handoff from the page:** `/api/terminal-link` gives a one-hour signed address of `/api/terminal.txt`. The page copies
+- **Handoff from the page:** `/api/terminal-link` gives one-hour signed addresses of `/api/terminal.txt` (PowerShell) and `/api/terminal.sh`. For Windows the page copies
   `irm '…' | iex; lhandoff ROOM 'brief'` (or `ltake ROOM FILE`). `handoffPowerShell` holds those two functions, for Windows
-  PowerShell 5.1. They follow `runHandoff` and `runTake` step by step and share their patterns, so change both together.
+  PowerShell 5.1. For Linux and Macs it copies `eval "$(…)" && lhandoff ROOM -- 'brief'`,
+  and `terminalShell` holds the functions: a few lines of sh around one Perl program (`shellProgram`), since git brings Perl and
+  only Perl has the same patterns. All three follow `runHandoff` and `runTake` step by step and share their patterns, so change them together.
 - **Handoff:** `runHandoff` builds a patch in a git index of its own, from the newest commit the remote has. `secretFile` and
   `secretIn` decide what stays behind. `runTake` tries the patch in its own index, shows it, then applies the same bytes, with git hooks off. Agents without the
   program follow `HANDOFF_GUIDE`, which uses plain git commands: anything cleverer trips their permission prompts.
@@ -71,6 +76,12 @@ Data lives beside `server.js` or the exe, in `LocalShare Files/`: a folder per r
   - Keys: `computerKey(kind, id)`, a different one for the worker, the page and MCP. A new passcode ends them all.
 - **Bodies arrive late:** `req.allowed()` checks again once a body is in, so a revoked key can't finish a request it had open.
 - **Ids:** pages see sender ids scrambled (`shown`), and only the server gives out `agent-` ids (`givenId`).
+
+- **Who is the host on Linux:** several people can be signed in, and all reach localhost. `sameUser` looks the connection up in
+  `/proc/net/tcp` and lets only the user who started LocalShare be the host. Root is not: a program of root's that passes on connections from the
+  network would make anyone the host. WSL is left out of this, since Windows makes the connections there.
+- **Start at sign-in:** a shortcut in the Startup folder on Windows, `~/.config/autostart/localshare.desktop` on a Linux desktop.
+  A Linux server has no such setting (`startupFile` gives null); the README has a systemd unit.
 
 ## Conventions
 
@@ -97,6 +108,14 @@ Data lives beside `server.js` or the exe, in `LocalShare Files/`: a folder per r
 
 ## Gotchas
 
+- Linux shows every program's command line to every user. So keys and signed links never go in one: the pasted line feeds curl through
+  `echo`, Perl gets its program in the environment, and the host and the worker set `process.title`, which overwrites theirs.
+- A copy of git's index must keep the time of the original (`utime` in `shellProgram`). With a newer time, git misses an edit of
+  the same length made in the same second as a commit, and it would silently stay out of a handoff.
+- Names from a room that start with a dot are saved with a `_` in front by `lget` and `latest`: a `.bashrc` would run by itself.
+- zsh runs `#` comments of an `eval` as commands. Keep `terminalShell` free of them outside the quotes.
+- `shellProgram` is a `String.raw`: no backticks and no `${` in the Perl.
+- Compare file names with `fold`, not `toLowerCase`: Linux keeps `A.txt` and `a.txt` apart. Its names are limited in bytes, not letters.
 - Other devices use plain `http://`, so browsers give them no clipboard API, notifications or folder picker. `copyText` has a
   fallback, which must run inside the open dialog because everything outside it is inert.
 - PowerShell 5.1 guesses the wrong charset without `charset=utf-8` on JSON, and Arabic breaks.

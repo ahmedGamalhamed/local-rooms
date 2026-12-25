@@ -5,10 +5,28 @@ Send messages and files between devices on your local network (Wi‑Fi/LAN).
 
 ## Use it
 
-1. On the host computer, double-click **`dist\LocalShare.exe`**. It asks which port to use (press Enter for 8971), then the console window shows the address, and your browser opens the chat.
+1. On the host computer, double-click **`dist\LocalShare.exe`** (on Linux, see [Host on Linux](#host-on-linux)). It asks which port to use (press Enter for 8971), then the console window shows the address, and your browser opens the chat.
 2. On any other device on the same network, open that address, for example `http://192.168.0.210:8971`, and enter the passcode the console window shows.
 3. Type messages, or drag and drop / paste / use the paperclip to send files and folders. Images, video and audio preview inline. Pasted files wait above the message box until you press Send.
 4. Several images or files sent one after another show as one album or group with **Download all**, which saves them as one .zip. This works in remote rooms too.
+
+### Host on Linux
+
+With Node.js 22 or newer, run `node server.js` in this folder. Or [build one program](#build) that needs no Node, and run that: `./LocalShare-linux-x64`. Everything works as on Windows, and the other devices can be any mix of Windows, Linux, Mac and phones.
+
+- **Let other devices in.** If a firewall is on, open the port. `sudo ufw allow 8971/tcp` on Ubuntu, `sudo firewall-cmd --add-port=8971/tcp` on Fedora (add `--permanent` to keep it). For finding the host by room name (`pull work …`), also allow `41780/udp`.
+- **Where your files go:** a `LocalShare Files` folder beside the program. It is made so that only you can open it.
+- **Several people on one Linux computer:** only the one who started LocalShare counts as the host. The others need the passcode, even at `http://localhost`.
+- **A server without a screen:** settings, and allowing a computer to use Claude, are for the host at `http://localhost`. From your own computer, run `ssh -L 8971:localhost:8971 you@server` and open `http://localhost:8971`.
+- **Keep it running on a server:** put this in `~/.config/systemd/user/localshare.service`, with your own paths, then run `systemctl --user enable --now localshare` and `loginctl enable-linger`. The passcode is in `journalctl --user -u localshare`.
+
+```ini
+[Service]
+ExecStart=/usr/bin/node %h/local-rooms/server.js --port 8971 --no-open
+Restart=on-failure
+[Install]
+WantedBy=default.target
+```
 
 ## Passcode
 
@@ -53,14 +71,14 @@ Good to know:
 
 ## Work with Claude on a computer without internet
 
-Claude runs on the host, which has internet, and works in one folder on the other computer. That computer needs only Node.js (14 or newer) and this page. Nothing gets installed there, and it talks to nothing but the host.
+Claude runs on the host, which has internet, and works in one folder on the other computer. That computer needs only Node.js (14 or newer) and this page. Nothing gets installed there, and it talks to nothing but the host. Either computer can run Windows or Linux.
 
 **On the host, once:** install [Claude Code](https://code.claude.com/docs) and sign in by running `claude`.
 
 **On the computer without internet:**
 
 1. Open LocalShare in the browser and click **Work in a folder** at the top of the rooms list.
-2. Pick what Claude may do there, and click **Copy the line**.
+2. Pick what Claude may do there, and click **Copy for Windows** or **Copy for Linux or Mac**, whichever that computer is.
 3. Open a terminal in the project's folder and paste it. Leave that window open. Closing it stops Claude.
 4. On the host, open LocalShare and click **Allow**. It asks once per folder.
 5. Go back to the page and tell Claude what to do. You can paste a screenshot too.
@@ -85,13 +103,13 @@ A question shows the exact change or command, on the page and in the terminal. A
 
 ## Move unfinished work to another computer
 
-For a project in git that is cloned on both computers. Only one computer runs LocalShare. The other needs its page open, git, and the PowerShell that comes with Windows.
+For a project in git that is cloned on both computers. Only one computer runs LocalShare. The other needs its page open and git. The rest comes with the system: PowerShell on Windows, or bash or zsh with Perl and curl or wget on Linux and Macs.
 
-1. On the computer with the work, open the room, click the paperclip, then **Unfinished work**. Write what is done and what is next, and click **Copy the line**.
-2. Paste it into PowerShell in the project's folder. The work appears in the room.
-3. On the computer that goes on with it, open the room and click **Take over** under the file. Paste that line into PowerShell in the project's folder there. It shows what would change and asks before it changes anything.
+1. On the computer with the work, open the room, click the paperclip, then **Unfinished work**. Write what is done and what is next, and click **Copy for Windows** or **Copy for Linux or Mac**, whichever that computer is.
+2. Paste it into a terminal in the project's folder (PowerShell on Windows). The work appears in the room.
+3. On the computer that goes on with it, open the room and click **Take over** under the file. Paste the line for that computer into a terminal in the project's folder there. It shows what would change and asks before it changes anything.
 
-The line works for an hour. It opens every room to that PowerShell window, so don't share it. On a Mac or Linux, ask an agent instead: "take over the work in the LocalShare room work". It does the same steps with plain git, but there the agent, not a program, checks for secrets.
+The line works for an hour. It opens every room to that terminal window, so don't share it. The two computers can run different systems. You can also ask an agent: "take over the work in the LocalShare room work". It does the same steps with plain git, but then the agent, not a program, checks for secrets.
 
 On the computer that runs LocalShare, these commands do the same:
 
@@ -100,10 +118,12 @@ LocalShare.exe handoff work "Login form done. Next: error messages. Test with pn
 LocalShare.exe take work
 ```
 
+On Linux, write `node server.js` or `./LocalShare-linux-x64` instead of `LocalShare.exe`, here and below.
+
 What happens either way:
 
 - It sends everything you haven't pushed: changed, new and deleted files, and commits the remote doesn't have yet. Your own files and what you have staged stay as they are.
-- **Secrets stay behind.** Files such as `.env` and `*.pem` are left out, and it tells you which. If something else in the changes looks like a key, nothing is sent. Leave that file out with `--skip FILE`, or add `--not-secret` if it isn't one (`-Skip FILE` and `-NotSecret` at the end of the pasted line). It can't recognize every secret, so check what you send.
+- **Secrets stay behind.** Files such as `.env` and `*.pem` are left out, and it tells you which. If something else in the changes looks like a key, nothing is sent. Leave that file out with `--skip FILE`, or add `--not-secret` if it isn't one (in PowerShell, `-Skip FILE` and `-NotSecret` at the end of the pasted line). It can't recognize every secret, so check what you send.
 - Not included: Git LFS files, and changes inside submodules. It tells you when there are any.
 - Taking over first shows the brief, the files, and which of them can run code by themselves. It changes nothing until you say yes, and never commits.
 - If the second computer is on another commit, the work goes on a new branch. If the work can't be applied, everything is put back as it was.
@@ -121,15 +141,15 @@ LocalShare.exe latest work
 
 The first time, it asks for the passcode, and whether the computer it found is the right one before it sends anything there. After that the computer stays signed in, until the passcode changes. Every command also works as `node server.js send …`, takes an address such as `http://192.168.0.210:8971/work` instead of the room name, and accepts an agent key in the `LOCALSHARE_KEY` environment variable, for scripts.
 
-**On a Windows computer without LocalShare:** open the room there or here, click **Agent**, and under **Or use it yourself, from a terminal** click **Copy for PowerShell**. Paste that line into PowerShell. Until you close the window:
+**On a computer without LocalShare:** open the room there or here, click **Agent**, and under **Or use it yourself, from a terminal** click **Copy for PowerShell** or **Copy for Linux or Mac**. Paste that line into a terminal there. Until you close the window:
 
-```powershell
+```
 npm test | lsend work
 lsend work report.pdf
 lget work
 ```
 
-The line works for an hour. The PowerShell window you paste it into can then open every room, until you close it or reset the agent key.
+The line works for an hour. The terminal window you paste it into can then open every room, until you close it or reset the agent key.
 
 ## Delete things
 
@@ -150,22 +170,22 @@ Picking a folder isn't possible on iPhone/iPad (Safari doesn't support it); the 
 
 To stop, close the console window on the host. Everyone's chat stops with it.
 
-## Start with Windows
+## Start when you sign in
 
-To have LocalShare running whenever you sign in to Windows:
+To have LocalShare running whenever you sign in to Windows or to a Linux desktop:
 
 1. On the **host computer**, click the **lock icon** next to your name at the bottom of the rooms list.
-2. Tick **Start LocalShare when I sign in to Windows**.
+2. Tick **Start LocalShare when I sign in**.
 
-From then on it starts minimized to the taskbar at sign-in, on the port it's using now, without asking for a port or opening the browser. Close its window to stop it as usual.
+From then on it starts at sign-in, minimized to the taskbar on Windows and without a window on Linux, on the port it's using now, without asking for a port or opening the browser. Close its window to stop it as usual, or run `pkill -x LocalShare` on Linux.
 
-- **Turn it off:** untick the box, or switch off **LocalShare** in Windows **Settings › Apps › Startup**.
+- **Turn it off:** untick the box, or switch off **LocalShare** in Windows **Settings › Apps › Startup** or in your Linux desktop's startup apps.
 - **Moved LocalShare?** The box shows unticked in the moved copy. Tick it again so the new location starts instead.
 - **Different port?** Start LocalShare on the new port (`--port 9000`), then untick the box and tick it again.
 
-It works by putting a `LocalShare` shortcut in your Startup folder (`shell:startup`). Nothing else is installed.
+It works by putting a `LocalShare` shortcut in your Startup folder (`shell:startup`), or `localshare.desktop` in `~/.config/autostart`. Nothing else is installed.
 
-**First run:** Windows Firewall will ask whether to allow LocalShare. Tick **Private networks** and click Allow, or other devices won't be able to connect.
+**First run on Windows:** Windows Firewall will ask whether to allow LocalShare. Tick **Private networks** and click Allow, or other devices won't be able to connect.
 
 ### Junk is left out
 
@@ -180,7 +200,7 @@ To send everything, click the paperclip and untick **Skip junk folders**. The se
 
 ### Pull a folder onto another PC
 
-On the receiving PC, put a copy of `server.js` (it needs nothing else, just Node.js 22+) or of `LocalShare.exe`. Then one command copies a shared folder into a folder on that PC:
+On the receiving PC, put a copy of `server.js` (it needs nothing else, just Node.js 22+) or of the built program. Then one command copies a shared folder into a folder on that PC:
 
 ```
 node server.js pull work my-project D:\code\my-project
@@ -235,7 +255,7 @@ LocalShare.exe --passcode k7f3-m9q2  set the passcode (saved, at least 6 charact
 
 ## Portable
 
-`LocalShare.exe` is self-contained (Node.js is bundled into it). Copy it to a USB stick or any folder on any Windows PC and run it. Nothing is installed. Its data folder travels with it.
+`LocalShare.exe` is self-contained (Node.js is bundled into it). Copy it to a USB stick or any folder on any Windows PC and run it. Nothing is installed. Its data folder travels with it. The Linux program does the same on any PC with that processor and a system about as new as the one it was built on, or newer.
 
 You can also run it without building: `node server.js` (Node 22+, any OS).
 
@@ -245,7 +265,9 @@ You can also run it without building: `node server.js` (Node 22+, any OS).
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-This produces `dist\LocalShare.exe`. The only source files are `server.js` (the server) and `index.html` (the UI). There are no dependencies. Run the tests with `node --test`.
+This produces `dist\LocalShare.exe`. On Linux, run `./build.sh` instead: it makes `dist/LocalShare-linux-x64` (or `-arm64`, whatever the computer has), and a `.tar.gz` of it to copy around. It isn't kept in git, because it's too big for GitHub. The **Linux** workflow builds one for each push, under **Actions › Artifacts**.
+
+The only source files are `server.js` (the server) and `index.html` (the UI). There are no dependencies. Run the tests with `node --test`.
 
 ## Remote rooms (over the internet)
 

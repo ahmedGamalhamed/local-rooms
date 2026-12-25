@@ -1,0 +1,30 @@
+# Runs the tests on Linux and builds the program for it. The build is under "Artifacts" of the run.
+name: Linux
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+      - run: sudo apt-get update -q && sudo apt-get install -qy zsh fish desktop-file-utils
+      - run: node --test
+      - run: ./build.sh
+      - name: Test the built program
+        run: node --test test/computer.test.mjs test/web.test.mjs
+        env:
+          LOCALSHARE_EXE: 1
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: github.event_name != 'pull_request' # nobody should take a build of someone else's unread code for ours
+        with:
+          name: LocalShare-linux-x64
+          path: dist/*.tar.gz
+          compression-level: 0

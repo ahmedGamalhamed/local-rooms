@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { LAN, ROOT, TMP, start } from './start.mjs';
+import { LAN, ROOT, SHELLS, TMP, shLine, shText, start } from './start.mjs';
 
 let S;
 before(async () => { S = await start(19211, '--passcode', ''); });
@@ -283,6 +283,131 @@ test('the PowerShell functions need the passcode to get, and work', { skip: !LAN
     assert.ok(messages[2].text.length < 1000, 'no padding');
   } finally { await P.stop(); }
   assert.ok(!(await (await fetch(S.base + '/api/terminal.txt')).text()).includes('Bearer'), 'no key without a passcode');
+});
+
+for (const [shell, exe] of SHELLS.filter(([n]) => n !== 'PowerShell')) test('lsend and lget need the passcode to get, and work in ' + shell, { skip: !LAN }, async () => {
+  const P = await start({ bash: 19272, zsh: 19273, sh: 19274 }[shell], '--passcode', 'open sesame');
+  try {
+    const at = `http://${LAN}:${P.port}`, dir = path.join(TMP, 'sh ' + shell); fs.mkdirSync(dir);
+    assert.equal((await fetch(at + '/api/terminal.sh')).status, 401);
+    const { sh } = (await api('/api/terminal-link?base=' + encodeURIComponent(at), {}, P.base)).body;
+    assert.match(await (await fetch(sh)).text(), /ls_/);
+    fs.writeFileSync(path.join(dir, "it's [1].txt"), 'one'); fs.writeFileSync(path.join(dir, 'empty.bin'), '');
+    const big = 'line\n'.repeat(60000); fs.writeFileSync(path.join(dir, 'big.txt'), big);
+    // A proxy of the network must not get to see any of it.
+    const out = execFileSync(exe, ['-c', shLine({ sh }, shText) + ` && {
+      lsend sh "it's [1].txt"; lget sh
+      printf 'line 1\\n\\033[31mline 2 تمام\\n' | lsend sh; lget sh
+      lsend SH empty.bin --delete-after 2h; lget sh
+      lsend sh < big.txt; lget sh > got.txt
+      lsend sh nope.txt || echo "failed as it should"
+      lget 'a b' || echo "bad room"; }`], { cwd: dir, encoding: 'utf8', env: { ...process.env, http_proxy: 'http://127.0.0.1:9', HTTP_PROXY: 'http://127.0.0.1:9' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    assert.equal(fs.readFileSync(path.join(dir, "it's [1] (1).txt"), 'utf8'), 'one');
+    assert.equal(fs.readFileSync(path.join(dir, 'empty (1).bin'), 'utf8'), '');
+    assert.equal(fs.readFileSync(path.join(dir, 'got.txt'), 'utf8').trimEnd(), big.trimEnd());
+    assert.match(out, /failed as it should[\s\S]*bad room/, out);
+    const { messages } = (await api('/api/messages?room=sh', {}, P.base)).body;
+    assert.equal(messages[1].text, 'line 1\n\u001b[31mline 2 تمام');
+    assert.ok(messages[2].deletes_at);
+    if (process.platform === 'linux') { // everyone on that computer can read a command line
+      const w = spawn(exe, ['-c', 'read -r line; eval "$line"; sleep 9 | lsend sh'], { cwd: dir, stdio: ['pipe', 'ignore', 'ignore'] });
+      w.stdin.end(shLine({ sh }, shText) + '\n');
+      let seen = '';
+      for (let i = 0; i < 40 && !/perl/.test(seen.split('\n').pop()); i++) { await sleep(50); seen += '\n' + execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).split('\n').filter((l) => /perl|curl|wget/.test(l)).join(' '); }
+      w.kill();
+      assert.match(seen, /perl/); assert.doesNotMatch(seen, /ls_[0-9a-f]|terminal\.sh/);
+    }
+  } finally { await P.stop(); }
+});
+
+test('a long name keeps one ending, and a folder with one can be shared', async () => {
+  const long = 'تقرير'.repeat(28), name = (await upload('long', long + '.docx', 'x')).body.name;
+  assert.match(name, /^تقرير[^.]*\.docx$/); assert.ok(name.length > 100);
+  const { folder } = (await post('/api/folder/start', { room: 'long', name: long + ' v1.2' })).body;
+  assert.equal((await api('/api/upload', { method: 'POST', body: 'x', headers: { 'X-Room': 'long', 'X-Folder': encodeURIComponent(folder), 'X-Path': 'a.txt' } })).status, 200);
+});
+
+test('a hidden file from a room is not saved as one that runs by itself', async () => {
+  const dir = path.join(TMP, 'new home'); fs.mkdirSync(dir);
+  await upload('dot', '.bashrc', 'echo owned');
+  assert.equal((await cli(['latest', S.base + '/dot', dir])).code, 0);
+  for (const [shell, exe] of SHELLS.filter(([n]) => n !== 'PowerShell')) {
+    const { sh } = (await api('/api/terminal-link')).body;
+    execFileSync(exe, ['-c', shLine({ sh }, shText) + ' && lget dot'], { cwd: dir, stdio: 'ignore' });
+  }
+  const got = fs.readdirSync(dir); assert.ok(got.includes('_.bashrc') && got.every((f) => f.startsWith('_')), got.join());
+});
+
+test('a download that is cut off is not called saved', async () => {
+  const { createServer } = await import('node:net');
+  const answers = { '/api/messages?room=cut': (at) => { const b = JSON.stringify({ messages: [{ folder: 'proj', url: at + '/files/cut/proj' }] }); return `HTTP/1.1 200 OK\r\nContent-Length: ${b.length}\r\n\r\n${b}`; }, '/files/cut/proj': () => 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n' };
+  const { sh } = (await api('/api/terminal-link')).body, text = await (await fetch(sh)).text(), dir = path.join(TMP, 'cut'); fs.mkdirSync(dir);
+  const T = createServer((c) => { c.on('error', () => {}); c.once('data', (d) => { const p = String(d).split(' ')[1]; c.end((answers[p] || (() => 'HTTP/1.1 404 No\r\nContent-Length: 0\r\n\r\n'))(`http://127.0.0.1:${T.address().port}`)); }); });
+  await new Promise((r) => T.listen(0, '127.0.0.1', r));
+  try {
+    for (const [, exe] of SHELLS.filter(([n]) => n !== 'PowerShell')) {
+      fs.writeFileSync(path.join(dir, 't'), text.replace(/\$BASE, \$KEY\) = \([^,]*,/, () => `$BASE, $KEY) = ('\\''http://127.0.0.1:${T.address().port}'\\'',`) + '\nlget cut\n');
+      const r = await new Promise((ok) => { const w = spawn(exe, ['t'], { cwd: dir }); let out = ''; w.stdout.on('data', (d) => { out += d; }); w.stderr.on('data', (d) => { out += d; }); w.on('close', (code) => ok({ code, out })); });
+      assert.match(r.out, /lost halfway/); assert.notEqual(r.code, 0);
+      assert.deepEqual(fs.readdirSync(dir), ['t']);
+    }
+  } finally { T.close(); }
+});
+
+// ---------- on Linux ----------
+const LINUX = { skip: process.platform !== 'linux' };
+test('file names in other alphabets fit on the disk, and two that differ only in case stay two', LINUX, async () => {
+  const long = 'ملف'.repeat(60) + '.txt';
+  const one = (await upload('names2', long, 'a')).body, two = (await upload('names2', long, 'b')).body;
+  assert.match(one.name, /^ملف.*\.txt$/); assert.match(two.name, / \(1\)\.txt$/);
+  assert.equal(fs.readFileSync(shared(S, 'names2', two.name), 'utf8'), 'b');
+  const big = (await upload('names2', 'A.txt', 'old')).body; await upload('names2', 'a.txt', 'new');
+  assert.equal((await api(`/api/message?room=names2&id=${big.id}&me=pc1`, { method: 'DELETE' })).status, 200);
+  assert.ok(!fs.existsSync(shared(S, 'names2', 'A.txt')), 'deleted means deleted');
+  assert.equal(fs.readFileSync(shared(S, 'names2', 'a.txt'), 'utf8'), 'new');
+});
+
+test('only the person who started it can read its folders or its command line', LINUX, async () => {
+  const P = await start(19275, '--passcode', 'open sesame');
+  try {
+    for (const d of [shared(P), shared(P, '.chat')]) assert.equal(fs.statSync(d).mode & 0o077, 0, d);
+    assert.equal(fs.readFileSync(`/proc/${P.child.pid}/comm`, 'utf8').trim(), 'LocalShare');
+    assert.doesNotMatch(fs.readFileSync(`/proc/${P.child.pid}/cmdline`, 'utf8'), /sesame/);
+  } finally { await P.stop(); }
+});
+
+// Needs sudo without a password, as on GitHub's computers.
+const nobody = (() => { try { execFileSync('sudo', ['-n', '-u', 'nobody', 'curl', '--version'], { stdio: 'ignore' }); return true; } catch { return false; } })();
+test('someone else signed in to the same Linux computer is not the host', { skip: process.platform !== 'linux' || !nobody }, async () => {
+  const P = await start(19276, '--passcode', 'open sesame');
+  try {
+    const as = (user, ...a) => execFileSync('sudo', ['-n', '-u', user, 'curl', '-s', '--noproxy', '*', ...a], { encoding: 'utf8' });
+    const url = `http://localhost:${P.port}`;
+    assert.equal(JSON.parse(as('nobody', url + '/api/session')).host, false);
+    assert.match(as('nobody', url + '/api/info'), /Passcode required/);
+    assert.match(as('nobody', '-X', 'POST', '-d', '{"passcode":null}', url + '/api/passcode'), /error/i);
+    assert.equal((await api('/api/session', {}, P.base)).body.host, true);
+    assert.equal(JSON.parse(as('root', url + '/api/session')).host, false, 'it could be passing on a connection from the network');
+  } finally { await P.stop(); }
+});
+
+test('starting at sign-in writes a file the desktop understands', LINUX, async () => {
+  const conf = path.join(TMP, 'conf'), file = path.join(conf, 'autostart', 'localshare.desktop');
+  const P = await start(19277, '--passcode', '', { XDG_CONFIG_HOME: conf, XDG_CURRENT_DESKTOP: 'GNOME' });
+  try {
+    const now = async () => (await api('/api/session', {}, P.base)).body.startup;
+    assert.deepEqual(await now(), { on: false, port: 19277, system: 'Linux' });
+    assert.equal((await post('/api/startup', { on: true }, P.base)).body.on, true);
+    const entry = fs.readFileSync(file, 'utf8');
+    assert.match(entry, /^\[Desktop Entry\]\nType=Application\n/); assert.match(entry, /^Exec=".*" "--port" "19277" "--no-open"$/m);
+    try { execFileSync('desktop-file-validate', [file]); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    fs.writeFileSync(file, entry.replace('enabled=true', 'enabled=false')); // as GNOME does when it is switched off there
+    assert.equal((await now()).on, false);
+    assert.equal((await post('/api/startup', { on: false }, P.base)).body.on, false);
+    assert.ok(!fs.existsSync(file));
+  } finally { await P.stop(); }
+  const Q = await start(19278, '--passcode', '', { XDG_CONFIG_HOME: conf, XDG_CURRENT_DESKTOP: '', DISPLAY: '', WAYLAND_DISPLAY: '' });
+  try { assert.equal((await api('/api/session', {}, Q.base)).body.startup, null, 'a server has no sign-in'); } finally { await Q.stop(); }
 });
 
 // ---------- found by the security review ----------
