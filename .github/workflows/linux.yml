@@ -1,4 +1,5 @@
-# Runs the tests on Linux and builds the program for it. The build is under "Artifacts" of the run.
+# Runs the tests on Linux (and on a Mac, those of the lines to paste) and builds the program for Linux. The build is
+# under "Artifacts" of the run.
 name: Linux
 on:
   push:
@@ -30,3 +31,13 @@ jobs:
           name: LocalShare-linux-x64
           path: dist/*.tar.gz
           compression-level: 0
+  # A Mac can not host yet, but it can be the other computer: this runs the lines it would paste.
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 24
+      - run: node --test test/web.test.mjs test/computer.test.mjs
