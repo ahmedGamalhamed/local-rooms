@@ -339,6 +339,14 @@ test('a hidden file from a room is not saved as one that runs by itself', async 
   const got = fs.readdirSync(dir); assert.ok(got.includes('_.bashrc') && got.every((f) => f.startsWith('_')), got.join());
 });
 
+test('localhost is found, also when the computer thinks only of its IPv6 address', async () => {
+  const six = path.join(TMP, 'six.cjs');
+  fs.writeFileSync(six, "const dns = require('node:dns'), real = dns.lookup; dns.lookup = (h, o, cb) => { if (h !== 'localhost') return real(h, o, cb); if (typeof o === 'function') { cb = o; o = {}; } process.nextTick(cb, null, o.all ? [{ address: '::1', family: 6 }] : '::1', 6); };");
+  await upload('six', 'a.txt', 'here');
+  const r = await cli(['latest', `http://localhost:${S.port}/six`, TMP], { env: { NODE_OPTIONS: `--require "${six.replace(/\\/g, '/')}"` } });
+  assert.equal(r.code, 0, r.err);
+});
+
 test('a download that is cut off is not called saved', async () => {
   const { createServer } = await import('node:net');
   const answers = { '/api/messages?room=cut': (at) => { const b = JSON.stringify({ messages: [{ folder: 'proj', url: at + '/files/cut/proj' }] }); return `HTTP/1.1 200 OK\r\nContent-Length: ${b.length}\r\n\r\n${b}`; }, '/files/cut/proj': () => 'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n' };

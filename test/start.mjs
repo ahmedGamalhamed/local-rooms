@@ -1,6 +1,8 @@
 // Starts a real LocalShare in a scratch folder, for the tests.
 import { execFileSync, spawn } from 'node:child_process';
+import dns from 'node:dns';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +12,8 @@ export const TMP = path.join(ROOT, 'test', '.tmp-' + process.pid);
 export const LAN = Object.values(os.networkInterfaces()).flat().find((a) => a.family === 'IPv4' && !a.internal)?.address;
 
 // The line the page makes for a terminal on Linux or a Mac, from the page's own code.
+// LocalShare is not at ::1, so don't let a busy computer end up there: see "direct" in server.js.
+dns.setDefaultResultOrder('ipv4first'); net.setDefaultAutoSelectFamily(false);
 const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 export const shText = new Function('s', /function shText\(s\) \{(.*)\}/.exec(html)[1]);
 export const shLine = new Function('d', 'shText', 'return ' + /pasteLineSh = ('eval.*);/.exec(html)[1]);

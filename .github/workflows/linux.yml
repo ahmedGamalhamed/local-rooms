@@ -31,7 +31,7 @@ jobs:
           name: LocalShare-linux-x64
           path: dist/*.tar.gz
           compression-level: 0
-  # A Mac can not host yet, but it can be the other computer: this runs the lines it would paste.
+  # A Mac as the other computer: this runs the lines it would paste. Hosting on one is not tested.
   mac:
     runs-on: macos-15
     timeout-minutes: 15

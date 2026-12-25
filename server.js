@@ -3377,7 +3377,7 @@ function workerMain(CFG) {
   // ---- talking to the host ----
   const host = new URL(CFG.base);
   function request(method, p, headers, onRes) {
-    return http.request({ hostname: host.hostname.replace(/^\[|\]$/g, ''), port: host.port || 80, method, path: p, headers: headers || {} }, onRes);
+    return http.request({ hostname: host.hostname.replace(/^\[|\]$/g, '').replace(/^localhost$/, '127.0.0.1'), port: host.port || 80, method, path: p, headers: headers || {} }, onRes);
   }
   const auth = { Authorization: 'Bearer ' + CFG.key };
   const queue = [];
@@ -3752,7 +3752,7 @@ async function connectTo(where, opt, sending) {
     if (passcode !== undefined) await confirmHost('passcode');
     else if (process.stdin.isTTY) passcode = await askLine(`  Passcode for ${new URL(base).host}: `);
     else throw new Error('This LocalShare has a passcode. Run any LocalShare command here once by hand to sign in, or give --key (from the Agent button).');
-    const r = await fetch(base + '/api/login', {
+    const r = await fetch(direct(base) + '/api/login', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ passcode }),
     });
     const body = await r.json().catch(() => ({}));
@@ -4277,9 +4277,12 @@ async function runPull(args) {
   if (failed) throw new Error(`${failed} file(s) could not be downloaded. Run the same command again to retry them.`);
 }
 
+// LocalShare listens on IPv4 only, but localhost is ::1 too. Node gives the first address a moment
+// and then tries the next, so on a busy computer it could end up at ::1, where nobody is.
+function direct(url) { return url.replace(/^http:\/\/localhost(?=[:/]|$)/i, 'http://127.0.0.1'); } // not a const: commands run before this line does
 async function fetchOk(url, opts) {
   let r;
-  try { r = await fetch(url, opts); } catch { throw new Error('Could not reach LocalShare at ' + new URL(url).origin); }
+  try { r = await fetch(direct(url), opts); } catch { throw new Error('Could not reach LocalShare at ' + new URL(url).origin); }
   if (r.status === 401) throw new Error('The passcode was refused.');
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status} for ${new URL(url).pathname}`);
   return r;

@@ -4,19 +4,20 @@ Where the work stands. How the project works is in [PROJECT.md](PROJECT.md).
 
 ## 2026-12-25: Linux
 
-Built in the local app, on a Windows PC. **Not yet run on a real Linux**: this PC has none. The workflow
-`.github/workflows/linux.yml` runs every test on Ubuntu and builds the Linux program, once it is pushed.
+Built in the local app. The workflow `.github/workflows/linux.yml` runs every test on Ubuntu, builds the Linux program and tests that
+too. On a Mac it runs the tests of the lines to paste. Not yet tried by a person on a Linux desktop, on Fedora or Arch, or between two real computers.
 
 - Hosting on Linux, with `build.sh` for a program that needs no Node, start at sign-in on a desktop, and a systemd unit in the README.
 - The other computer can be Linux or a Mac: every line to paste comes in two kinds, **Copy for Windows** and **Copy for Linux or Mac**.
-  The second needs git, Perl, and curl or wget. Checked in bash and dash on Windows. zsh runs only in the workflow, and a Mac not at all.
+  The second needs git, Perl, and curl or wget. Tested in bash, zsh and sh. Hosting on a Mac is not tested.
 - On a Linux computer with several users, only the one who started LocalShare is the host.
 - An independent security review found 15 problems, and the tests found one more. All are fixed. Three were in the Windows version too:
   long Arabic names got their ending twice, a `take` that failed while changing commits was not undone, and `latest` could save a `.bashrc`.
   The fixes were not reviewed a second time.
 - Chosen without asking: the Linux program is not in git (over GitHub's limit of 100 MB), and root does not count as the host.
 - Seen once, with all suites running at the same time: a `take` on Windows said it could not reach LocalShare. It did not come back in
-  reruns or in 360 connections under load, and the cause is not known.
+  reruns or in 360 connections under load. A Mac showed a likely cause: on a busy computer Node could move on from 127.0.0.1 to ::1, where
+  LocalShare does not listen. The commands and the worker now go to 127.0.0.1 only. Whether it was the same thing on Windows is not proven.
 
 ## 2026-12-24: Claude on a computer without internet
 
