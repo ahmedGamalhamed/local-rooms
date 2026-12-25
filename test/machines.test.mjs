@@ -85,7 +85,8 @@ test('a shared folder keeps dot names and can not be changed afterwards', async 
   assert.equal((await post('/api/folder/done', { room: 'fold', folder, from: 'a', client: 'a1' })).status, 200);
   assert.deepEqual((await api('/api/files?room=fold&folder=proj')).body.map((f) => f.path).sort(), ['.github/ci.yml', '.gitignore']);
   assert.equal((await put('.gitignore', 'evil', { 'X-Replace': '1' })).status, 400);
-  assert.equal((await post('/api/folder/done', { room: 'fold', folder: 'PROJ', from: 'b', client: 'b1' })).status, 409);
+  assert.equal((await post('/api/folder/done', { room: 'fold', folder: 'proj', from: 'b', client: 'b1' })).status, 409);
+  assert.equal((await post('/api/folder/done', { room: 'fold', folder: 'PROJ', from: 'b', client: 'b1' })).status, process.platform === 'linux' ? 404 : 409); // there, that is another folder
   assert.equal(fs.readFileSync(shared(S, 'fold', 'proj', '.gitignore'), 'utf8'), 'dist');
   for (const name of ['..', '...', '../..', '.']) assert.equal((await upload('fold', name, 'x')).body.name.startsWith('file'), true, name);
 });
@@ -251,7 +252,7 @@ test('a handoff with a key in it is not sent, and the key is not shown', async (
 test('a patch can not write outside the project or into .git', async () => {
   const { pc1, pc2 } = clones('hostile');
   const base = git(pc1, 'rev-parse', 'HEAD');
-  for (const [i, target] of ['../../evil.txt', '.git/hooks/post-checkout', 'C:/evil.txt'].entries()) {
+  for (const [i, target] of ['../../evil.txt', '.git/hooks/post-checkout', process.platform === 'win32' ? 'C:/evil.txt' : '/evil.txt'].entries()) {
     await upload('hostile' + i, `handoff-x-${i}.patch`, `# LocalShare handoff 1\n# base: ${base}\n\ndiff --git a/${target} b/${target}\nnew file mode 100755\n--- /dev/null\n+++ b/${target}\n@@ -0,0 +1 @@\n+evil\n`);
     const r = await cli(['take', S.base + '/hostile' + i], { cwd: pc2 });
     assert.equal(r.code, 1, target);

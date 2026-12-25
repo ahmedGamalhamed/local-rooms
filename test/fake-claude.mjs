@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import readline from 'node:readline';
 
+if (!process.argv.includes('--mcp-config')) process.exit(0); // "node --test" runs every file in this folder
 const arg = (n) => process.argv[process.argv.indexOf(n) + 1];
 const { url, headers } = JSON.parse(fs.readFileSync(arg('--mcp-config'), 'utf8')).mcpServers.computer;
 const out = (m) => console.log(JSON.stringify(m));
