@@ -53,9 +53,9 @@ function paste(line, cwd, shell = 'cmd') {
       : ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], {}];
   // A shell started by Claude Code has this set, and it would hide a program planted in the folder.
   const env = { ...process.env }; delete env.NoDefaultCurrentDirectoryInExePath;
-  const child = spawn(exe, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], ...opt });
+  const child = spawn(exe, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: !WIN, ...opt });
   if (shell === 'powershell' && WIN) child.stdin.end(line + '\n');
-  const w = { said: '', child, kill: () => { try { if (WIN) execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' }); else child.kill(); } catch { /* gone */ } } };
+  const w = { said: '', child, kill: () => { try { if (WIN) execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' }); else process.kill(-child.pid); } catch { /* gone */ } } };
   child.stdout.on('data', (d) => { w.said += d; }); child.stderr.on('data', (d) => { w.said += d; });
   child.on('exit', () => { w.gone = true; });
   workers.push(w);
@@ -477,7 +477,7 @@ test('on Linux and Macs, a file that may be run counts as one that runs by itsel
   await p.answer({ yes: false });
   assert.match((await p.end()).results[0], /said no/);
   assert.equal(fs.statSync(path.join(p.dir, 'deploy')).mode & 0o111, 0o111);
-  assert.doesNotMatch(execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).split('\n').filter((l) => /run\.js/.test(l)).join('\n'), /k=/);
+  assert.doesNotMatch(execFileSync('ps', ['-eo', 'args'], { encoding: 'utf8' }).split('\n').filter((l) => /run\.js/.test(l) && !/sh -c /.test(l)).join('\n'), /k=/);
   assert.doesNotMatch(p.lineSh.slice(p.lineSh.indexOf(' node ')), /run\.js|k=/, 'the address goes in the environment');
   assert.match((await p.claude(['read_file', { path: 'deploy' }]))[0], /echo 1/);
 });

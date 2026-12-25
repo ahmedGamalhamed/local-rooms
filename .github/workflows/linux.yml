@@ -17,8 +17,10 @@ jobs:
           node-version: 24
       - run: sudo apt-get update -q && sudo apt-get install -qy zsh fish desktop-file-utils
       - run: node --test
+        timeout-minutes: 7
       - run: ./build.sh
       - name: Test the built program
+        timeout-minutes: 7
         run: node --test test/computer.test.mjs test/web.test.mjs
         env:
           LOCALSHARE_EXE: 1
